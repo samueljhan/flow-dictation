@@ -432,3 +432,21 @@ insert into user_preferences (user_id, content) values ('default',
 - Filled templates come back as clean text with no bracketed placeholders; items still to confirm go in notes below the report.
 - Spine CT: summarize across levels, don''t fill level-by-level.')
 on conflict (user_id) do nothing;
+
+-- ============================================================
+-- IR notes (2026-12). Template records only — IR source text and
+-- generated notes are NEVER stored (no table exists for them by
+-- design). Seeded by ensureIrSchema() in server.js from
+-- ir.DEFAULT_TEMPLATES; rows are user-edited from Settings after that.
+-- variants: [{key, label, focus}] — the progress note's procedure picker.
+-- ============================================================
+create table if not exists ir_templates (
+  key text primary key,                 -- document type; api_calls.call_type is 'ir_' || key
+  name text not null,
+  body text not null,                   -- section order + fixed stock phrases
+  style_rules text not null default '',
+  variants jsonb not null default '[]'::jsonb,
+  sort_order int not null default 100,
+  updated_at timestamptz not null default now()
+);
+alter table ir_templates enable row level security;

@@ -9,6 +9,7 @@ const gemini = require('./gemini');
 const claude = require('./claude');
 const scrub = require('./scrub');
 const prelim = require('./prelim');
+const ir = require('./ir');
 
 const app = express();
 const PORT = process.env.PORT || 8080;
@@ -64,6 +65,7 @@ const MODEL_RADQA_GROUNDED = process.env.MODEL_RADQA_GROUNDED || 'claude-opus-5'
 const MODEL_DDX = process.env.MODEL_DDX || 'claude-opus-5';                 // Ddx (whole-text pipeline + Anthropic web search, always on)
 const MODEL_PRELIM = process.env.MODEL_PRELIM || 'claude-opus-5';           // Prelim — on-call preliminary report (de-identified pipeline, high effort, no search)
 const MODEL_CHAT = process.env.MODEL_CHAT || 'claude-opus-5';               // plain free text (whole-text de-identified pipeline)
+const MODEL_IR = process.env.MODEL_IR || 'claude-opus-5';                   // IR notes — whole-text de-identified pipeline; source text is identified patient information
 const MODEL_SCRUB = process.env.MODEL_SCRUB || 'gemini-2.5-flash-lite';     // PHI scrub + reversible redaction model pass
 // Where a Claude-routed task lands when the de-identified pipeline can't run
 // (sections don't parse, redaction model pass failed, key missing, guard
@@ -385,6 +387,7 @@ app.get('/api/settings', (req, res) => {
         providerFor(MODEL_DDX) === 'claude'
           ? 'whole-text de-identified pipeline; Anthropic web search when references requested'
           : 'Google Search grounding when references requested'),
+      entry('IR notes (consult, progress, op notes, summary)', MODEL_IR, 'whole-text de-identified pipeline; nothing stored'),
       entry('Prelim (on-call preliminary report)', MODEL_PRELIM, 'de-identified pipeline; history redacted per-request; no web search'),
       entry('Quick Rad Question — references ON', MODEL_RADQA_GROUNDED,
         providerFor(MODEL_RADQA_GROUNDED) === 'claude'
@@ -418,6 +421,7 @@ console.log(`  proofread+fullreport=${routed(MODEL_REPORT)} — whole-text pipel
 console.log(`  chat=${routed(MODEL_CHAT)} — whole-text pipeline, history redacted per-request; Gemini fallback ${MODEL_RADQA}`);
 console.log(`  radqa: references ON → ${routed(MODEL_RADQA_GROUNDED)} + web search (Anthropic on claude, Google on gemini) · gemini fallback for free text: ${MODEL_RADQA}`);
 console.log(`  ddx=${routed(MODEL_DDX)} prelim=${routed(MODEL_PRELIM)} — prelim: section-based pipeline, history redacted per-request, no search`);
+console.log(`  ir=${routed(MODEL_IR)} — whole-text pipeline; nothing stored, ledger counts only`);
 console.log(`  gemini fallback for pipeline-ineligible requests: ${MODEL_GEMINI_FALLBACK}`);
 console.log('========================');
 
@@ -588,6 +592,11 @@ function parseModelJson(text) {
     .replace(/^\s*```(?:json)?\s*/i, '')
     .replace(/\s*```\s*$/, '')
     .trim();
+  // V8's SyntaxError message QUOTES the text it choked on ("Unexpected token
+  // … "Jane Doe…" is not valid JSON"), and callers log e.message. Model output
+  // can carry patient text, so the error that leaves here names the failure
+  // and the length only.
+  const invalid = () => new Error(`model returned invalid JSON (${cleaned.length} chars)`);
   try {
     return JSON.parse(cleaned);
   } catch (e) {
@@ -597,9 +606,9 @@ function parseModelJson(text) {
     );
     const end = Math.max(cleaned.lastIndexOf('}'), cleaned.lastIndexOf(']'));
     if (start !== Infinity && end > start) {
-      return JSON.parse(cleaned.slice(start, end + 1));
+      try { return JSON.parse(cleaned.slice(start, end + 1)); } catch (e2) { throw invalid(); }
     }
-    throw e;
+    throw invalid();
   }
 }
 
@@ -1138,11 +1147,12 @@ async function scrubTexts(texts, reportId) {
 // ok:false — the model pass failed — means the text CANNOT be treated as
 // de-identified. Unlike the destructive scrub (which degrades to the pattern
 // pass), callers here must fall back to Gemini: the guarantee is the point.
-async function redactReversible(texts, reportId) {
+// opts.extraPatterns: outbound-only pattern rules the caller opts into (IR).
+async function redactReversible(texts, reportId, opts = {}) {
   const state = scrub.newRedaction();
   const out = {};
   for (const [k, v] of Object.entries(texts)) {
-    out[k] = (typeof v === 'string' && v) ? scrub.patternRedact(v, state) : v;
+    out[k] = (typeof v === 'string' && v) ? scrub.patternRedact(v, state, opts.extraPatterns) : v;
   }
   const joined = Object.values(out).filter(t => typeof t === 'string' && t.trim()).join('\n\n----- NEXT DOCUMENT -----\n\n');
   let ok = true;
@@ -2546,6 +2556,149 @@ app.put('/api/preferences', async (req, res) => {
     res.status(500).json({ error: 'Failed to save preferences', details: error.message });
   }
 });
+
+// ============ IR: interventional radiology notes ============
+// One note engine (ir.js) over template RECORDS (ir_templates, edited in
+// Settings). Source text here is identified patient information, so:
+//   - everything goes through whole-text reversible redaction → MODEL_IR
+//     (Claude Opus 5) → restoration in ir.finalize(). Claude never sees raw
+//     source; when the pipeline can't run (redaction model pass failed, no
+//     key, guard tripped, provider error) the request goes to Gemini, which
+//     the BAA covers — and still as the redacted payload, so the restore
+//     rules (dates, attending, MRN conflicts) apply identically.
+//   - NOTHING IS STORED. No assist_messages row, no report row, no feedback
+//     row; a revision resends the current note from the client. The only
+//     writes are api_calls ledger rows (call_type 'ir_<doctype>', and the
+//     redaction pass's 'redact') — tokens, cost, latency, model. Logs carry
+//     the call label, counts, and error codes — never text, never e.message
+//     (provider error messages are not guaranteed text-free).
+const IR_EFFORT = process.env.IR_EFFORT || 'medium';
+
+let irTemplateMemo = { rows: null, loadedAt: 0 };
+function invalidateIrTemplates() { irTemplateMemo = { rows: null, loadedAt: 0 }; }
+async function getIrTemplates() {
+  if (!db.configured) return ir.DEFAULT_TEMPLATES;     // no DB: the seed, read-only
+  if (irTemplateMemo.rows && Date.now() - irTemplateMemo.loadedAt < KNOWLEDGE_TTL_MS) return irTemplateMemo.rows;
+  const rows = await db.many(
+    `select key, name, body, style_rules, variants, sort_order, updated_at from ir_templates order by sort_order, name`);
+  irTemplateMemo = { rows, loadedAt: Date.now() };
+  return rows;
+}
+
+// Templates ride in the system prompt of every IR call, so they are held to
+// the outbound standard like the Assist preferences: no identifier patterns.
+const templateIdentifierTypes = t => Object.keys(scrub.patternScrub(
+  [t.name, t.body, t.style_rules, ...(t.variants || []).map(v => v.label + ' ' + v.focus)].join('\n')).counts);
+
+app.get('/api/ir/templates', async (req, res) => {
+  try {
+    res.json({
+      templates: (await getIrTemplates()).map(t => ({ ...t, has_default: !!ir.DEFAULT_BY_KEY[t.key] })),
+      slots: ir.SLOTS.map(({ key, label, optional }) => ({ key, label, optional: !!optional }))
+    });
+  } catch (error) {
+    console.error('IR templates load error:', error.message);
+    res.status(500).json({ error: 'Failed to load IR templates', details: error.message });
+  }
+});
+
+// Edit one template record, or restore its seed ({ reset: true }).
+app.put('/api/ir/templates/:key', async (req, res) => {
+  if (!requireDb(res)) return;
+  try {
+    const key = req.params.key;
+    if (!ir.DOC_KEY_RE.test(key)) return res.status(400).json({ error: 'Bad template key' });
+    const existing = await db.one(`select key from ir_templates where key = $1`, [key]);
+    if (!existing) return res.status(404).json({ error: 'Template not found' });
+    let t;
+    if (req.body && req.body.reset === true) {
+      if (!ir.DEFAULT_BY_KEY[key]) return res.status(400).json({ error: 'This template has no built-in default to restore' });
+      t = ir.cleanTemplate(ir.DEFAULT_BY_KEY[key], key);
+    } else {
+      t = ir.cleanTemplate(req.body || {}, key);
+      if (!t.name) return res.status(400).json({ error: 'The template needs a name' });
+      if (!t.body) return res.status(400).json({ error: 'The template body cannot be empty' });
+      const types = templateIdentifierTypes(t);
+      if (types.length) {
+        return res.status(400).json({
+          error: `Templates are sent with every IR request, so they can't contain identifiers — found something that looks like: ${types.join(', ')}. Use *** where a name or date goes.`
+        });
+      }
+    }
+    const row = await db.one(
+      `update ir_templates set name = $2, body = $3, style_rules = $4, variants = $5::jsonb, updated_at = now()
+        where key = $1 returning key, name, body, style_rules, variants, sort_order, updated_at`,
+      [key, t.name, t.body, t.style_rules, JSON.stringify(t.variants)]);
+    invalidateIrTemplates();
+    res.json({ template: { ...row, has_default: !!ir.DEFAULT_BY_KEY[key] } });
+  } catch (error) {
+    console.error('IR template save error:', error.message);
+    res.status(500).json({ error: 'Failed to save the template', details: error.message });
+  }
+});
+
+// The provider call for one IR request. `message` is ALWAYS the redacted
+// payload. Claude only when the redaction model pass succeeded; otherwise —
+// and on any Claude-side failure — Gemini (BAA) takes the same payload.
+async function irComplete({ system, message, redactionOk }, label) {
+  // Belt and braces on top of the save-time check; deterministic, so the
+  // cached prefix stays byte-stable
+  const sys = scrub.patternScrub(system).text;
+  const wantsClaude = providerFor(MODEL_IR) === 'claude';
+  if (wantsClaude && claude.configured && redactionOk) {
+    try {
+      const timing = {};
+      const text = await llmText({
+        model: MODEL_IR, label, system: sys, message, maxTokens: 8000, effort: IR_EFFORT, timing,
+        deidentified: true, redactedFullText: true
+      });
+      return { text, model: timing.model || MODEL_IR, fallback: false };
+    } catch (e) {
+      if (e.isRefusal) throw e;
+      // Code/status only: a provider's error message is not ours to trust with a log
+      console.warn(`[deid] ${label} falling back to Gemini: ${e.code || e.status || e.name}`);
+    }
+  } else if (wantsClaude) {
+    console.warn(`[deid] ${label} falling back to Gemini: ${!claude.configured ? 'no Anthropic key' : 'redaction model pass failed'}`);
+  }
+  const model = wantsClaude ? MODEL_GEMINI_FALLBACK : MODEL_IR;
+  const timing = {};
+  const text = await llmText({ model, label, system: sys, message, maxTokens: 8000, effort: IR_EFFORT, timing });
+  return { text, model: timing.model || model, fallback: wantsClaude };
+}
+
+async function handleIr(req, res, revise) {
+  const t0 = Date.now();
+  let label = 'ir';
+  try {
+    const body = req.body || {};
+    const template = (await getIrTemplates()).find(t => t.key === body.doc_type);
+    if (!template) return res.status(400).json({ error: 'Unknown document type' });
+    label = 'ir_' + template.key;
+    const out = await ir.run({
+      template,
+      variantKey: typeof body.variant === 'string' ? body.variant : null,
+      sources: body.sources,
+      instruction: body.instruction,
+      ...(revise ? { reviseNote: typeof body.note === 'string' ? body.note : '' } : {})
+    }, {
+      redact: texts => redactReversible(texts, null, { extraPatterns: [scrub.YEARLESS_DATE] }),
+      complete: reqd => irComplete(reqd, label)
+    });
+    res.json({ ...out, model_name: modelDisplayName(out.model), latency_ms: Date.now() - t0 });
+  } catch (error) {
+    if (error.status === 400) return res.status(400).json({ error: error.message });
+    if (error.isRefusal) return res.status(422).json({ error: error.message });
+    // Never the message: it can quote a provider response
+    console.error(`IR ${revise ? 'revise' : 'generate'} failed (${label}): ${error.code || error.status || error.name}`);
+    const busy = error.status === 429 || error.code === 429;
+    res.status(busy ? 503 : 500).json({
+      error: busy ? 'The model is busy right now — wait a few seconds and try again.' : 'IR note generation failed — try again.'
+    });
+  }
+}
+app.post('/api/ir/generate', (req, res) => handleIr(req, res, false));
+app.post('/api/ir/revise', (req, res) => handleIr(req, res, true));
 
 // ============ Page 2: Draft ============
 
@@ -5018,12 +5171,50 @@ async function ensureAppSettingsSchema() {
   }
 }
 
+// IR template records, seeded from ir.DEFAULT_TEMPLATES when missing (never
+// overwritten — after seeding the rows are the user's). Mirrored in
+// supabase.sql.
+async function ensureIrSchema() {
+  if (!db.configured) return;
+  try {
+    await db.query(`
+      create table if not exists ir_templates (
+        key text primary key,
+        name text not null,
+        body text not null,
+        style_rules text not null default '',
+        variants jsonb not null default '[]'::jsonb,
+        sort_order int not null default 100,
+        updated_at timestamptz not null default now()
+      )`);
+    for (const t of ir.DEFAULT_TEMPLATES) {
+      await db.query(
+        `insert into ir_templates (key, name, body, style_rules, variants, sort_order)
+         values ($1, $2, $3, $4, $5::jsonb, $6) on conflict (key) do nothing`,
+        [t.key, t.name, t.body, t.style_rules, JSON.stringify(t.variants || []), t.sort_order]);
+    }
+  } catch (e) {
+    console.error('IR schema ensure failed:', e.message);
+  }
+}
+
+// Last in the chain: anything a route or body parser threw. Express's default
+// handler prints err.stack, and a JSON body-parse error's message quotes the
+// request body — which on /api/ir is patient text. Log the kind only.
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err.status || err.statusCode || 500;
+  console.error(`Request error on ${req.method} ${req.path}: ${err.type || err.name} (${status})`);
+  res.status(status).json({ error: status === 413 ? 'Request too large' : status < 500 ? 'Bad request' : 'Server error' });
+});
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`🏥 Flow Dictation running on port ${PORT}`);
   console.log(`✨ Models: ${MODEL_REPORT} (reports), ${MODEL_REVIEW} (review, de-identified pipeline) — full routing table above`);
   console.log(`🗄️  Database: ${db.configured ? db.describe() : 'NOT CONFIGURED'}`);
   ensureTelemetrySchema().then(ensureChatSchema);   // chats touch assist_feedback, ensured first
   ensurePreferencesSchema();
+  ensureIrSchema();
   ensureReportColumns();
   ensureAppSettingsSchema().then(loadAuthOverrides);
   backfillActiveShift();

@@ -276,6 +276,58 @@
         .ref-item .ri-tag.final { color: #28a745; border-color: rgba(40, 167, 69, 0.5); }
         .ref-item .ri-tag.active { color: #e0a832; border-color: rgba(224, 168, 50, 0.5); }
         .ref-empty { padding: 18px 10px; font-size: 12px; color: #707070; text-align: center; }
+        /* ---------- IR: source slots → note ---------- */
+        .ir-page { flex: 1; overflow-y: auto; padding: 20px 24px 28px; }
+        .ir-inner { max-width: 1400px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+        .ir-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+        .ir-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+        .ir-bar select { flex: 1 1 180px; min-width: 0; background: #2a2a2a; }
+        .ir-head { display: flex; align-items: baseline; gap: 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: #909090; text-transform: uppercase; margin-top: 4px; }
+        .ir-head .ir-sub { font-weight: 400; letter-spacing: 0; text-transform: none; color: #707070; font-size: 12px; }
+        .ir-slot { border: 1px solid #333333; border-radius: 10px; background: #222222; }
+        .ir-slot-head {
+            width: 100%; display: flex; align-items: center; gap: 8px;
+            background: none; border: none; cursor: pointer; text-align: left;
+            padding: 10px 12px; color: #d0d0d0; font-size: 13px; font-weight: 600;
+        }
+        .ir-slot-head .chev { color: #707070; font-size: 10px; width: 10px; transition: transform 0.15s; }
+        .ir-slot.open .ir-slot-head .chev { transform: rotate(90deg); }
+        .ir-slot-head .ir-fill { margin-left: auto; font-weight: 400; font-size: 11px; color: #707070; }
+        .ir-slot.filled .ir-slot-head .ir-fill { color: #9ec79e; }
+        .ir-slot-body { display: none; padding: 0 12px 12px; flex-direction: column; gap: 8px; }
+        .ir-slot.open .ir-slot-body { display: flex; }
+        .ir-paste { position: relative; }
+        .ir-paste textarea { width: 100%; box-sizing: border-box; min-height: 110px; max-height: 420px; resize: vertical; font-size: 13px; }
+        .ir-paste .ir-remove { position: absolute; top: 6px; right: 6px; background: #333; border: none; color: #a0a0a0; border-radius: 6px; width: 22px; height: 22px; cursor: pointer; line-height: 1; }
+        .ir-paste .ir-remove:hover { background: #5a3535; color: #e0b0b0; }
+        .ir-add { align-self: flex-start; background: none; border: none; color: #909090; font-size: 12px; cursor: pointer; padding: 2px 0; }
+        .ir-add:hover { color: #e0e0e0; }
+        .ir-instruction { width: 100%; box-sizing: border-box; min-height: 44px; resize: vertical; font-size: 13px; }
+        .ir-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        .ir-empty { border: 1px dashed #383838; border-radius: 10px; padding: 28px 20px; color: #808080; font-size: 13px; line-height: 1.6; }
+        .ir-part { border: 1px solid #333333; border-radius: 10px; background: #222222; padding: 12px; }
+        .ir-part-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: #909090; }
+        .ir-part-head .spacer { flex: 1; }
+        .ir-part-head .ir-meta { font-weight: 400; letter-spacing: 0; color: #707070; font-size: 11px; }
+        .ir-note { width: 100%; box-sizing: border-box; min-height: 300px; resize: vertical; font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; background: #1c1c1c; }
+        .ir-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.55; color: #d0d0d0; }
+        .ir-list li + li { margin-top: 4px; }
+        .ir-part.warn { border-color: #6a5a2a; }
+        .ir-part.warn .ir-part-head { color: #d8b866; }
+        .ir-part.alert { border-color: #7a3a3a; }
+        .ir-part.alert .ir-part-head { color: #e08a8a; }
+        .ir-none { font-size: 13px; color: #808080; }
+        .ir-revise { display: flex; gap: 8px; }
+        .ir-revise input { flex: 1; min-width: 0; font-size: 13px; }
+        .ir-tpl-form { display: flex; flex-direction: column; gap: 10px; }
+        .ir-tpl-form label { font-size: 12px; color: #909090; display: flex; flex-direction: column; gap: 5px; }
+        .ir-tpl-form textarea { width: 100%; box-sizing: border-box; resize: vertical; font-size: 12.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.5; }
+        .ir-tpl-form select, .ir-tpl-form input { max-width: 400px; }
+        @media (max-width: 900px) {
+            .ir-inner { grid-template-columns: 1fr; }
+            .ir-page { padding: 14px 14px 24px; }
+            .ir-note { min-height: 220px; }
+        }
         .prefs-text { width: 100%; box-sizing: border-box; min-height: 170px; resize: vertical; font-size: 13px; }
 
         /* Chat is the one place a max-width helps readability — the page itself
@@ -973,6 +1025,7 @@
                 <button class="tab" data-page="draft">Draft</button>
                 <button class="tab" data-page="final">Final</button>
                 <button class="tab" data-page="review">Review</button>
+                <button class="tab" data-page="ir">IR</button>
             </nav>
             <div class="header-menu" id="headerMenu">
                 <button class="header-menu-btn" id="menuToggle" aria-label="Menu" aria-expanded="false">
@@ -1295,6 +1348,54 @@
             </div>
         </section>
 
+        <!-- ================= IR: interventional radiology notes =================
+             Everything typed or shown here is identified patient information and
+             lives in this page's memory only: nothing is written to the server,
+             to localStorage/sessionStorage, or restored by the browser (fields are
+             autocomplete=off and wiped on pageshow). Leaving the tab clears it. -->
+        <section id="page-ir" class="page">
+            <div class="ir-page">
+                <div class="ir-inner">
+                    <div class="ir-col">
+                        <div class="ir-bar">
+                            <select id="irDocType" aria-label="Document type"></select>
+                            <select id="irVariant" aria-label="Procedure" hidden></select>
+                            <button class="ghost danger" id="irClearBtn" title="Wipe every source, the instruction and the output">Clear all</button>
+                        </div>
+                        <div class="ir-head">Source materials <span class="ir-sub">Session only — nothing here is saved. Empty slots are ignored.</span></div>
+                        <div id="irSlots" class="ir-col"></div>
+                        <div class="ir-head">Instruction <span class="ir-sub">optional</span></div>
+                        <textarea id="irInstruction" class="ir-instruction" rows="1" autocomplete="off" spellcheck="true" placeholder="e.g. holding off given septic shock · attending Dr. …"></textarea>
+                        <div class="ir-actions">
+                            <button class="primary" id="irGenerateBtn">Generate</button>
+                            <span class="status" id="irStatus"></span>
+                        </div>
+                    </div>
+                    <div class="ir-col" id="irOutput">
+                        <div class="ir-empty" id="irEmpty">Paste what you have into the slots, pick the document type, and Generate. The note comes back ready to paste into Epic, with a list of what to confirm and any conflicts between your sources. Unknown values are *** so F2 jumps to them.</div>
+                        <div id="irResult" class="ir-col" hidden>
+                            <div class="ir-part">
+                                <div class="ir-part-head"><span>NOTE</span><span class="ir-meta" id="irMeta"></span><span class="spacer"></span><button class="ghost" id="irCopyBtn">Copy</button></div>
+                                <textarea id="irNote" class="ir-note" autocomplete="off" spellcheck="false" aria-label="Note"></textarea>
+                                <div class="ir-revise" style="margin-top:10px">
+                                    <input id="irReviseText" autocomplete="off" placeholder="Revise: say what to change…" aria-label="Revision instruction">
+                                    <button class="ghost" id="irReviseBtn">Revise</button>
+                                </div>
+                            </div>
+                            <div class="ir-part" id="irConfirmPart">
+                                <div class="ir-part-head"><span>TO CONFIRM</span></div>
+                                <div id="irConfirm"></div>
+                            </div>
+                            <div class="ir-part" id="irDiscPart">
+                                <div class="ir-part-head"><span>DISCREPANCIES</span></div>
+                                <div id="irDisc"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <!-- ================= PAGE 5: PROFILE (header menu) ================= -->
         <section id="page-profile" class="page">
             <div class="account-page">
@@ -1351,6 +1452,22 @@
                         <div class="account-row" style="margin-top:10px">
                             <button class="primary" id="prefsSaveBtn">Save</button>
                             <span class="status" id="prefsStatus"></span>
+                        </div>
+                    </div>
+                    <div class="account-card">
+                        <h3>IR note templates</h3>
+                        <p class="hint">One record per IR document type: section order, fixed stock phrases, and style rules. Text in &lt;angle brackets&gt; tells the model what goes there; everything else is reproduced as written. Changes apply to the next note. No patient details — anything that looks like an identifier is refused.</p>
+                        <div class="ir-tpl-form">
+                            <select id="irTplSelect" aria-label="Template"></select>
+                            <label>Name<input id="irTplName" maxlength="80"></label>
+                            <label>Sections and stock phrases<textarea id="irTplBody" rows="14" spellcheck="false"></textarea></label>
+                            <label>Style rules<textarea id="irTplRules" rows="4" spellcheck="false"></textarea></label>
+                            <label id="irTplVariantsWrap">Procedure picker — one per line: Label | what to focus on<textarea id="irTplVariants" rows="6" spellcheck="false"></textarea></label>
+                            <div class="account-row">
+                                <button class="primary" id="irTplSaveBtn">Save template</button>
+                                <button class="ghost" id="irTplResetBtn">Restore default</button>
+                                <span class="status" id="irTplStatus"></span>
+                            </div>
                         </div>
                     </div>
                     <div class="account-card">
@@ -1555,8 +1672,13 @@
         // ==================== Tabs ====================
 
         function showPage(page) {
+            // Leaving IR wipes its patient text (after a confirm when there is any)
+            if (page !== 'ir' && document.getElementById('page-ir').classList.contains('active') && !irLeave()) return;
             document.querySelectorAll('.tab[data-page]').forEach(t =>
                 t.classList.toggle('active', t.dataset.page === page));
+            // Five tabs overflow a phone's header strip — keep the chosen one in view
+            const activeTab = document.querySelector('.tab.active[data-page]');
+            if (activeTab) activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
             document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
             document.getElementById('page-' + page).classList.add('active');
             // Coming back to Draft refreshes the list — a report finalized on
@@ -1567,6 +1689,7 @@
             if (page === 'review') initReviewPage();
             if (page === 'profile') initProfilePage();
             if (page === 'settings') initSettingsPage();
+            if (page === 'ir') initIrPage();
         }
         document.querySelectorAll('.tab[data-page]').forEach(tab => {
             tab.addEventListener('click', () => showPage(tab.dataset.page));
@@ -1700,6 +1823,7 @@
                 showToast('Could not load settings: ' + e.message, 4000);
             }
             loadPreferences();
+            loadIrTemplateEditor();
             loadUsage();
         }
 
@@ -1727,6 +1851,273 @@
                 prefsText.value = prefsSaved;
                 setAccountStatus('prefsStatus', 'Saved — applies from the next Assist message.');
             } catch (e) { setAccountStatus('prefsStatus', e.message, true); }
+        });
+
+        // ==================== IR ====================
+        // Patient text on this page exists ONLY in these DOM fields. It is
+        // never put in localStorage/sessionStorage, never sent anywhere but
+        // POST /api/ir/generate|revise (which store nothing), and is wiped on
+        // Clear all, on leaving the tab, and on every page (re)load.
+        let irTemplates = null, irSlotDefs = [];
+        let irSeq = 0;              // bumps on every wipe, so a late response is dropped
+        let irBusy = false;
+        let irOut = null;           // { doc_type, variant } of the note on screen
+        const irEl = id => document.getElementById(id);
+
+        async function initIrPage() {
+            if (irTemplates) return;
+            try {
+                const d = await api('/api/ir/templates');
+                irTemplates = d.templates || [];
+                irSlotDefs = d.slots || [];
+                irEl('irDocType').innerHTML = irTemplates.map(t =>
+                    '<option value="' + escapeHtml(t.key) + '">' + escapeHtml(t.name) + '</option>').join('');
+                irSyncVariants();
+                irRenderSlots();
+            } catch (e) {
+                irTemplates = null;
+                irSetStatus('Could not load IR templates: ' + e.message, true);
+            }
+        }
+        function irSetStatus(msg, isError) {
+            const el = irEl('irStatus');
+            el.textContent = msg || '';
+            el.className = 'status' + (isError ? ' error' : '');
+        }
+        function irSyncVariants() {
+            const t = (irTemplates || []).find(x => x.key === irEl('irDocType').value);
+            const sel = irEl('irVariant');
+            const vs = (t && t.variants) || [];
+            sel.hidden = !vs.length;
+            sel.innerHTML = vs.map(v => '<option value="' + escapeHtml(v.key) + '">' + escapeHtml(v.label) + '</option>').join('');
+        }
+        irEl('irDocType').addEventListener('change', irSyncVariants);
+
+        // One paste box. Created in script (never in the static markup) with
+        // autocomplete off, so the browser's form restore has nothing to refill.
+        function irPasteBox(slot, removable) {
+            const wrap = document.createElement('div');
+            wrap.className = 'ir-paste';
+            const ta = document.createElement('textarea');
+            ta.autocomplete = 'off';
+            ta.spellcheck = false;
+            ta.dataset.slot = slot.key;
+            ta.placeholder = 'Paste ' + slot.label + '…';
+            ta.addEventListener('input', () => irUpdateSlot(wrap.closest('.ir-slot')));
+            wrap.appendChild(ta);
+            if (removable) {
+                const x = document.createElement('button');
+                x.className = 'ir-remove'; x.type = 'button'; x.textContent = '✕'; x.title = 'Remove this box';
+                x.addEventListener('click', () => { const s = wrap.closest('.ir-slot'); wrap.remove(); irUpdateSlot(s); });
+                wrap.appendChild(x);
+            }
+            return wrap;
+        }
+        function irUpdateSlot(slotEl) {
+            if (!slotEl) return;
+            const filled = [...slotEl.querySelectorAll('textarea')].filter(t => t.value.trim()).length;
+            slotEl.classList.toggle('filled', filled > 0);
+            slotEl.querySelector('.ir-fill').textContent = filled ? (filled === 1 ? 'filled' : filled + ' filled') : 'empty';
+        }
+        function irRenderSlots() {
+            const host = irEl('irSlots');
+            host.innerHTML = '';
+            irSlotDefs.forEach((slot, i) => {
+                const el = document.createElement('div');
+                el.className = 'ir-slot' + (i === 0 ? ' open' : '');
+                el.dataset.slot = slot.key;
+                const head = document.createElement('button');
+                head.type = 'button'; head.className = 'ir-slot-head';
+                head.innerHTML = '<span class="chev">▶</span><span>' + escapeHtml(slot.label) +
+                    (slot.optional ? ' <span style="font-weight:400;color:#707070">(optional)</span>' : '') +
+                    '</span><span class="ir-fill">empty</span>';
+                head.addEventListener('click', () => el.classList.toggle('open'));
+                const body = document.createElement('div');
+                body.className = 'ir-slot-body';
+                body.appendChild(irPasteBox(slot, false));
+                const add = document.createElement('button');
+                add.type = 'button'; add.className = 'ir-add'; add.textContent = '+ Add another';
+                add.addEventListener('click', () => {
+                    const box = irPasteBox(slot, true);
+                    body.insertBefore(box, add);
+                    box.querySelector('textarea').focus();
+                });
+                body.appendChild(add);
+                el.appendChild(head); el.appendChild(body);
+                host.appendChild(el);
+            });
+        }
+        const irSources = () => [...document.querySelectorAll('#irSlots textarea')]
+            .filter(t => t.value.trim()).map(t => ({ slot: t.dataset.slot, text: t.value }));
+        const irHasContent = () => irSources().length > 0 || !!irEl('irInstruction').value.trim() ||
+            !!irEl('irNote').value.trim() || !!irEl('irReviseText').value.trim();
+
+        function irClearAll() {
+            irSeq++;                         // anything still in flight is discarded on arrival
+            irBusy = false; irOut = null;
+            if (irSlotDefs.length) irRenderSlots();
+            else irEl('irSlots').innerHTML = '';
+            for (const id of ['irInstruction', 'irNote', 'irReviseText']) irEl(id).value = '';
+            irEl('irConfirm').innerHTML = ''; irEl('irDisc').innerHTML = ''; irEl('irMeta').textContent = '';
+            irEl('irResult').hidden = true; irEl('irEmpty').hidden = false;
+            irEl('irGenerateBtn').disabled = false; irEl('irReviseBtn').disabled = false;
+            irSetStatus('');
+        }
+        // Called by showPage before switching away. false = stay on IR.
+        function irLeave() {
+            if (irHasContent() && !confirm('Leave IR? The pasted sources and the note will be cleared — nothing on this tab is saved.')) return false;
+            irClearAll();
+            return true;
+        }
+        irEl('irClearBtn').addEventListener('click', () => {
+            if (irHasContent() && !confirm('Clear every source, the instruction and the note?')) return;
+            irClearAll();
+        });
+        // Reload, or return from the back/forward cache: start empty
+        window.addEventListener('pageshow', () => irClearAll());
+
+        function irList(host, part, items, noneText, cls) {
+            part.classList.toggle(cls, items.length > 0);
+            host.innerHTML = '';
+            if (!items.length) {
+                const d = document.createElement('div');
+                d.className = 'ir-none'; d.textContent = noneText;
+                host.appendChild(d);
+                return;
+            }
+            const ul = document.createElement('ul');
+            ul.className = 'ir-list';
+            for (const i of items) { const li = document.createElement('li'); li.textContent = i; ul.appendChild(li); }
+            host.appendChild(ul);
+        }
+        function irShow(d, revised) {
+            irEl('irEmpty').hidden = true; irEl('irResult').hidden = false;
+            irEl('irNote').value = d.note || '';
+            irEl('irMeta').textContent = [d.model_name, d.fallback ? 'fallback' : '', revised ? 'revised' : ''].filter(Boolean).join(' · ');
+            irList(irEl('irConfirm'), irEl('irConfirmPart'), d.to_confirm || [], 'Nothing to confirm.', 'warn');
+            // A revision does not re-read the sources, so the earlier list stands
+            if (Array.isArray(d.discrepancies)) irList(irEl('irDisc'), irEl('irDiscPart'), d.discrepancies, 'None', 'alert');
+        }
+        async function irCall(path, body, revised) {
+            if (irBusy) return;
+            const seq = irSeq;
+            irBusy = true;
+            irEl('irGenerateBtn').disabled = true; irEl('irReviseBtn').disabled = true;
+            irSetStatus(revised ? 'Revising…' : 'Generating…');
+            try {
+                const d = await api(path, { method: 'POST', body });
+                if (seq !== irSeq) return;           // cleared or left meanwhile
+                irOut = { doc_type: body.doc_type, variant: body.variant };
+                irShow(d, revised);
+                if (revised) irEl('irReviseText').value = '';
+                irSetStatus('');
+            } catch (e) {
+                if (seq === irSeq) irSetStatus(e.message, true);
+            } finally {
+                if (seq === irSeq) {
+                    irBusy = false;
+                    irEl('irGenerateBtn').disabled = false; irEl('irReviseBtn').disabled = false;
+                }
+            }
+        }
+        irEl('irGenerateBtn').addEventListener('click', () => {
+            const sources = irSources();
+            if (!sources.length) return irSetStatus('Paste at least one source.', true);
+            irCall('/api/ir/generate', {
+                doc_type: irEl('irDocType').value,
+                variant: irEl('irVariant').hidden ? null : irEl('irVariant').value,
+                sources, instruction: irEl('irInstruction').value
+            }, false);
+        });
+        function irRevise() {
+            const instruction = irEl('irReviseText').value.trim();
+            if (!irOut || !irEl('irNote').value.trim()) return;
+            if (!instruction) return irSetStatus('Say what to change.', true);
+            // The note travels from this page — the server holds no copy of it
+            irCall('/api/ir/revise', { doc_type: irOut.doc_type, variant: irOut.variant, note: irEl('irNote').value, instruction }, true);
+        }
+        irEl('irReviseBtn').addEventListener('click', irRevise);
+        irEl('irReviseText').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); irRevise(); } });
+        irEl('irCopyBtn').addEventListener('click', () => {
+            navigator.clipboard.writeText(irEl('irNote').value)
+                .then(() => showToast('Note copied', 1100))
+                .catch(() => { irEl('irNote').select(); showToast('Copy blocked — the note is selected, press ⌘C', 2500); });
+        });
+
+        // ---- Settings: IR note templates ----
+        let irTplRows = null;
+        const irTplCurrent = () => (irTplRows || []).find(t => t.key === irEl('irTplSelect').value);
+        const irTplDirty = () => {
+            const t = irTplCurrent();
+            return !!t && (irEl('irTplName').value !== t.name || irEl('irTplBody').value !== t.body ||
+                irEl('irTplRules').value !== (t.style_rules || '') || irEl('irTplVariants').value !== irVariantLines(t));
+        };
+        const irVariantLines = t => (t.variants || []).map(v => v.label + (v.focus ? ' | ' + v.focus : '')).join('\n');
+        function irTplFill() {
+            const t = irTplCurrent();
+            if (!t) return;
+            irEl('irTplName').value = t.name;
+            irEl('irTplBody').value = t.body;
+            irEl('irTplRules').value = t.style_rules || '';
+            irEl('irTplVariants').value = irVariantLines(t);
+            irEl('irTplVariantsWrap').hidden = !(t.variants || []).length;
+            irEl('irTplResetBtn').hidden = !t.has_default;
+            setAccountStatus('irTplStatus', '');
+        }
+        async function loadIrTemplateEditor() {
+            if (irTplRows && irTplDirty()) return;       // never clobber unsaved typing
+            try {
+                const keep = irEl('irTplSelect').value;
+                irTplRows = (await api('/api/ir/templates')).templates || [];
+                irEl('irTplSelect').innerHTML = irTplRows.map(t =>
+                    '<option value="' + escapeHtml(t.key) + '">' + escapeHtml(t.name) + '</option>').join('');
+                if (irTplRows.some(t => t.key === keep)) irEl('irTplSelect').value = keep;
+                irEl('irTplSelect').dataset.shown = irEl('irTplSelect').value;
+                irTplFill();
+            } catch (e) {
+                setAccountStatus('irTplStatus', 'Could not load templates: ' + e.message, true);
+            }
+        }
+        irEl('irTplSelect').addEventListener('change', () => {
+            const sel = irEl('irTplSelect'), next = sel.value;
+            sel.value = sel.dataset.shown;               // compare against the one being left
+            if (irTplDirty() && !confirm('Discard the unsaved changes to this template?')) return;
+            sel.value = next; sel.dataset.shown = next;
+            irTplFill();
+        });
+        function irTplApplySaved(row, msg) {
+            irTplRows = irTplRows.map(t => (t.key === row.key ? row : t));
+            const opt = [...irEl('irTplSelect').options].find(o => o.value === row.key);
+            if (opt) opt.textContent = row.name;
+            irTplFill();
+            irTemplates = null;                          // the IR tab reloads its pickers next visit
+            setAccountStatus('irTplStatus', msg);
+        }
+        irEl('irTplSaveBtn').addEventListener('click', async () => {
+            const t = irTplCurrent();
+            if (!t) return;
+            const variants = irEl('irTplVariants').value.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+                const i = l.indexOf('|');
+                const label = (i === -1 ? l : l.slice(0, i)).trim(), focus = i === -1 ? '' : l.slice(i + 1).trim();
+                const prev = (t.variants || []).find(v => v.label === label);
+                return { key: prev ? prev.key : '', label, focus };
+            });
+            setAccountStatus('irTplStatus', 'Saving…');
+            try {
+                const d = await api('/api/ir/templates/' + encodeURIComponent(t.key), { method: 'PUT', body: {
+                    name: irEl('irTplName').value, body: irEl('irTplBody').value,
+                    style_rules: irEl('irTplRules').value, variants
+                } });
+                irTplApplySaved(d.template, 'Saved — applies to the next IR note.');
+            } catch (e) { setAccountStatus('irTplStatus', e.message, true); }
+        });
+        irEl('irTplResetBtn').addEventListener('click', async () => {
+            const t = irTplCurrent();
+            if (!t || !confirm('Restore “' + t.name + '” to its built-in default? Your edits to it are lost.')) return;
+            try {
+                const d = await api('/api/ir/templates/' + encodeURIComponent(t.key), { method: 'PUT', body: { reset: true } });
+                irTplApplySaved(d.template, 'Restored to default.');
+            } catch (e) { setAccountStatus('irTplStatus', e.message, true); }
         });
 
         // Fetch the usage window and re-render everything the range scopes:

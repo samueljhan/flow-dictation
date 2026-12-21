@@ -62,6 +62,20 @@ const BARE_YEAR = {
   re: /(?<![\d.\-\/])\b(?:19|20)\d{2}\b(?![.\-\/]\d|\s?(?:mm|cm|mL|ml|cc|HU|ms)\b)/g
 };
 
+// Month-name dates WITHOUT a year — "March 14", "14 Mar", "Sept 3rd". Opt-in
+// (IR notes): there the restore step must know a date had no year so it can
+// render *** instead of an incomplete date. Capitalized month names only
+// ("may 2 doses" is prose), and never when a year follows (those are full
+// dates, already tokens by the time this runs). Numeric "3/14" is NOT matched
+// here: it is indistinguishable from "4/5 strength" — that call is left to
+// the model pass, which sees context. A number followed by a unit ("Mar 5 mg")
+// is a dose, not a day.
+const MONTH_CAP = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+const YEARLESS_DATE = {
+  type: 'DATE',
+  re: new RegExp(`\\b(?:${MONTH_CAP}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?|\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTH_CAP})\\b(?!,?\\s*(?:\\d{4}|\\[DATE_)|\\s?(?:mg|mcg|g|mL|ml|L|cc|cm|mm|units?|doses?|days?|weeks?|months?|hours?|hrs?|Fr|French|%)\\b)`, 'g')
+};
+
 // One text -> { text, counts } where counts is {TYPE: n} for types that hit
 function patternScrub(text) {
   const counts = {};
@@ -182,9 +196,11 @@ function tokenFor(state, type, identifier) {
 
 // Pattern pass, reversible flavor: same PATTERNS plus the outbound-only
 // 90+ age and bare-year rules, indexed tokens instead of bare placeholders.
-function patternRedact(text, state) {
+// `extra`: additional outbound-only rules a caller opts into (the IR note
+// engine adds YEARLESS_DATE). They run last, so full dates are already tokens.
+function patternRedact(text, state, extra = []) {
   let out = String(text);
-  for (const { type, re } of [...PATTERNS, AGE_90_PLUS, BARE_YEAR]) {
+  for (const { type, re } of [...PATTERNS, AGE_90_PLUS, BARE_YEAR, ...extra]) {
     out = out.replace(re, m => tokenFor(state, type, m));
   }
   return out;
@@ -247,5 +263,6 @@ function restoreRedaction(text, map) {
 
 module.exports = {
   patternScrub, applyReplacements, SCRUB_SCHEMA, SCRUB_SYSTEM, REDACT_TOKENS_NOTE,
-  newRedaction, patternRedact, applyReplacementsReversible, restoreRedaction
+  newRedaction, patternRedact, applyReplacementsReversible, restoreRedaction,
+  YEARLESS_DATE, TOKEN_RE
 };

@@ -87,8 +87,14 @@ const modelDisplayName = id => MODEL_DISPLAY_NAMES[id] || String(id || '');
 // (set only by the redaction pipeline and the selftest), so a claude-* id on
 // a path without the pipeline fails closed instead of leaking.
 const providerFor = model => (String(model || '').startsWith('claude') ? 'claude' : 'gemini');
+// `system` may be a list of blocks (stable prefix first, then the referenced
+// report): Claude takes them as separate cache breakpoints; Gemini has one
+// system instruction, so they are joined.
 function llmGenerate(opts) {
-  return providerFor(opts.model) === 'claude' ? claude.generate(opts) : gemini.generate(opts);
+  if (providerFor(opts.model) === 'claude') return claude.generate(opts);
+  return gemini.generate(Array.isArray(opts.system)
+    ? { ...opts, system: opts.system.filter(Boolean).join('') }
+    : opts);
 }
 
 // Postgres (Cloud SQL). db.configured is false only when no connection
@@ -369,7 +375,7 @@ app.get('/api/settings', (req, res) => {
     mode: 'beta',
     mode_label: 'Beta — developing',
     models: [
-      entry('Draft review + read-out integration', MODEL_REVIEW, 'de-identified pipeline'),
+      entry('Draft review + read-out integration + Apply to draft', MODEL_REVIEW, 'de-identified pipeline'),
       entry('Generate Impression', MODEL_IMPRESSION, 'de-identified pipeline'),
       entry('Generate Report', MODEL_SYNTHESIZE, 'whole-text de-identified pipeline'),
       entry('Reword', MODEL_REWORD, 'de-identified pipeline'),
@@ -849,6 +855,52 @@ const CLAUDE_REDACTED_CONTRACT = `
 DE-IDENTIFIED INPUT CONTRACT:
 - The text you receive has been de-identified. Bracketed indexed tokens like [NAME_1], [DATE_2], [MRN_1], [LOCATION_1] are redacted identifiers standing in for real values. Leave every token EXACTLY as written wherever it appears — never edit, expand, remove, merge, or flag a token, never treat one as an error, and never invent new ones. A token is an opaque string; text around it is handled normally.`;
 
+// ---- Referenced report (Assist "Reference scan") ----
+// One of the user's own reports attached to the conversation. ONLY study type
+// + FINDINGS + IMPRESSION ever enter a prompt — section-parsed server-side,
+// reversibly redacted on the Claude path under the same request-scoped map as
+// the message and history. The block is its own trailing system block:
+// pinned (history trimming can't evict it) and its own cache breakpoint.
+function referenceBlock(studyType, findings, impression) {
+  return `
+
+===== REFERENCED REPORT =====
+The user has attached one of their own radiology reports as standing context for this conversation. Only its study type, FINDINGS and IMPRESSION are provided; no other section of the report is available, so never speculate about history, technique, or comparison. "This report", "the study", "the scan", "the main finding" refer to this report. Ground anything you say about it in this text and never attribute to it a finding it does not state.
+
+STUDY TYPE: ${scrub.patternScrub(String(studyType || 'unknown')).text}
+
+FINDINGS:
+${findings || '(none)'}
+
+IMPRESSION:
+${impression || '(none)'}
+===== END REFERENCED REPORT =====`;
+}
+
+// Ddx with a report attached: its findings ARE the finding description
+const DDX_REFERENCE_ADDENDUM = `
+
+A REFERENCED REPORT is attached below. Its FINDINGS are the finding description for this differential — do not ask the user to describe the finding. The user's typed message is additional context (patient details, which finding to focus on, a follow-up). When they do not single out a finding, build the differential for the principal abnormality the report describes.`;
+
+// "Apply to draft": an Assist response that revises report text is turned
+// into the same targeted edit proposals the read-out integration produces —
+// the draft is only ever changed by accepting cards on the Draft page.
+const ASSIST_APPLY_SYSTEM = `You convert an assistant's chat response about a radiology report into targeted edits to that report's current draft. The response may contain revised report text — a rewritten sentence or passage, revised FINDINGS, a new or revised IMPRESSION — often with commentary around it. This is NOT a rewrite: produce only the edits needed for the draft to read as the revised text does.
+
+Return JSON only — no markdown fences, no commentary — in exactly this shape:
+{"edits": [{"original_text": "...", "suggested_text": "...", "reason": "...", "category": "assist"}]}
+
+Rules:
+- Only changes the response actually makes to report text. Ignore explanation, teaching content, differentials, questions, and notes addressed to the user. If the response contains no revised report text, return {"edits": []}.
+- Where the response shows a revised passage, compare it with the corresponding passage of the draft and emit one small edit per changed sentence or phrase. Text the response left unchanged produces no edit.
+- A new IMPRESSION replaces the draft's impression item by item: one edit per impression line that changes, anchored on the existing line.
+- Respect the report's structure: place added content under the correct labeled section. You may set "target_section" to the section label an edit belongs to.
+- "category" is always exactly "assist".
+- "original_text" must be an EXACT character-for-character substring of the draft so it can be located, and must be unique enough to find (include a few surrounding words if needed).
+- Keep each edit small and local: a word, phrase, sentence, or one impression line. To ADD a new sentence, use an adjacent existing sentence as the anchor: original_text = that sentence, suggested_text = that sentence plus the addition.
+- Never introduce findings, measurements, or comparisons that appear in neither the response nor the draft.
+- "reason" is one short sentence saying what the response changed.`;
+
 // Reword/synthesize on the pipeline work section-wise: Claude rewrites the
 // findings and impression it was given and the server splices them back into
 // the untouched full report. JSON keeps the two sections separable.
@@ -928,6 +980,7 @@ const editsSchema = (categories, withEvidence = false) => ({
 });
 const REVIEW_EDITS_SCHEMA = editsSchema(['typo', 'style', 'addition', 'section'], true);
 const READOUT_EDITS_SCHEMA = editsSchema(['readout']);
+const ASSIST_APPLY_EDITS_SCHEMA = editsSchema(['assist']);
 
 // Free text is the main way in — there are no modes to pick, so this prompt has
 // to work out for itself what the user wants. The quick-action chips exist only
@@ -1220,6 +1273,7 @@ const KNOWLEDGE_PROFILES = {
   generate:   { style: true,  language: 'all',              exemplars: 2 },
   review:     { style: true,  language: ['words_to_avoid'], exemplars: 1 },
   readout:    { style: true,  language: ['words_to_avoid'], exemplars: 1 },
+  assist_apply: { style: true, language: ['words_to_avoid'], exemplars: 0 },   // "Apply to draft" edit staging
   freeform:   { style: true,  language: 'all',              exemplars: 2 },
   // Prelim writes impression-register prose: stored impressions for the
   // study type teach that voice; a full templated report would teach the
@@ -1444,9 +1498,51 @@ async function buildExemplarText(studyType, profile) {
   return exemplarBlockText(await selectExemplars(studyType, profile.exemplars));
 }
 
+// ---- Assist preferences: the user's standing instructions ----
+// One free-text block from user_preferences (Settings page), appended to the
+// static knowledge block of EVERY Assist system prompt — all actions, both
+// providers — so it sits inside the cached prefix. Never part of the Draft
+// review/read-out prompts (those are not Assist responses) and never of the
+// detect/scrub/redact calls (they don't use these builders). The text is
+// pattern-scrubbed when composed, on top of the save-time check, so no
+// identifier can ride out in it; claude.js scans the whole system prompt
+// again. Memoised for byte-stability; saving invalidates it, which costs one
+// prompt-cache write on the next call of each action.
+const PREFS_USER = 'default';            // single row until the multi-user build
+const PREFS_MAX_CHARS = 8000;
+const DEFAULT_PREFERENCES = [
+  '- When editing or reviewing report text, show changes in the context of the full passage, not isolated snippets.',
+  '- Never number impression items (PowerScribe paste drops numbering).',
+  '- No patient age/sex in drafted clinical indications.',
+  '- Filled templates come back as clean text with no bracketed placeholders; items still to confirm go in notes below the report.',
+  '- Spine CT: summarize across levels, don\'t fill level-by-level.'
+].join('\n');
+// Draft-page profiles: everything else is an Assist prompt
+const NON_ASSIST_PROFILES = new Set(['review', 'readout', 'assist_apply']);
+let prefsMemo = { block: null, loadedAt: 0 };
+function invalidatePreferences() { prefsMemo = { block: null, loadedAt: 0 }; }
+async function getPreferencesBlock() {
+  if (!db.configured) return '';
+  if (prefsMemo.block !== null && Date.now() - prefsMemo.loadedAt < KNOWLEDGE_TTL_MS) return prefsMemo.block;
+  try {
+    const row = await db.one(`select content from user_preferences where user_id = $1`, [PREFS_USER]);
+    const content = row && typeof row.content === 'string' ? row.content.trim() : '';
+    const block = content
+      ? '\n\nUSER PREFERENCES — standing instructions from the user. Apply them to every response; where one conflicts with a general rule above, the preference wins:\n' +
+        scrub.patternScrub(content).text + '\n'
+      : '';
+    prefsMemo = { block, loadedAt: Date.now() };
+    return block;
+  } catch (e) {
+    console.error('Preferences load failed:', e.message);
+    return '';
+  }
+}
+
 // System instruction: static block first (identical bytes every call, so the
-// prompt cache can hit on it), then the exemplar block that varies by study
-// type. Returns the injected token estimate for logging.
+// prompt cache can hit on it) — knowledge, then the user's Assist preferences
+// — then the exemplar block that varies by study type. Returns the injected
+// token estimate for logging.
 // scrubForClaude: exemplar reports (and, belt-and-braces, the knowledge
 // block) are pattern-scrubbed before injection into a Claude system prompt —
 // user-pasted exemplars aren't guaranteed identifier-free, and Claude sits
@@ -1455,13 +1551,17 @@ async function buildExemplarText(studyType, profile) {
 async function buildKnowledgeSystem(baseSystem, studyType, profileKey, opts = {}) {
   const profile = profileFor(profileKey);
   // Independent lookups — fetched together, not one after the other
-  const [knowledge, exText] = await Promise.all([
+  const [knowledge, exText, prefs] = await Promise.all([
     getKnowledgeBlock(profileKey),
-    buildExemplarText(studyType, profile)
+    buildExemplarText(studyType, profile),
+    NON_ASSIST_PROFILES.has(profileKey) ? '' : getPreferencesBlock()
   ]);
   const kb = opts.scrubForClaude ? scrub.patternScrub(knowledge).text : knowledge;
   const ex = opts.scrubForClaude ? scrub.patternScrub(exText).text : exText;
-  return { system: baseSystem + kb + ex, injected: estimateTokens(kb) + estimateTokens(ex) };
+  return {
+    system: baseSystem + kb + prefs + ex,
+    injected: estimateTokens(kb) + estimateTokens(prefs) + estimateTokens(ex)
+  };
 }
 
 // Heuristic: pasted report content is long; short inputs (finding descriptions,
@@ -1537,9 +1637,15 @@ function generateUserContent({ instruction, template, prior, notes }) {
   return `${instruction}\n\nREPORT TEMPLATE:\n${part(template)}\n\nPRIOR REPORT:\n${part(prior)}\n\nFINDINGS/IMPRESSION NOTES:\n${notes}`;
 }
 
-function assistValidate(req, res) {
+// allowEmpty: a report is attached and the action works from it (Ddx,
+// Generate Impression) — typed text is optional extra context there.
+function assistValidate(req, res, allowEmpty = false) {
   const { action, message, template } = req.body;
-  if (!message || !message.trim()) {
+  if (typeof message !== 'string' && !(allowEmpty && (message === undefined || message === null))) {
+    res.status(400).json({ error: 'Message is required' });
+    return false;
+  }
+  if (!allowEmpty && !message.trim()) {
     res.status(400).json({ error: 'Message is required' });
     return false;
   }
@@ -1632,8 +1738,10 @@ async function freeformSystemFactory(message) {
       console.error('Knowledge load failed for free text:', e.message);
     }
   }
-  const systemFor = (searchOn) => buildFreeformSystem(searchOn, knowledgeBlock) + exemplarText;
-  return { systemFor, injected: estimateTokens(knowledgeBlock) + estimateTokens(exemplarText) };
+  // Preferences ride on every free-text prompt, question or text work
+  const prefs = await getPreferencesBlock();
+  const systemFor = (searchOn) => buildFreeformSystem(searchOn, knowledgeBlock + prefs) + exemplarText;
+  return { systemFor, injected: estimateTokens(knowledgeBlock) + estimateTokens(prefs) + estimateTokens(exemplarText) };
 }
 
 // An armed quick action: its dedicated prompt plus whatever its knowledge
@@ -1663,7 +1771,7 @@ async function actionSystemFor(action, message, template) {
 // One free-text turn. The answer is returned whole; nothing is emitted until
 // the final message is in hand, so a mid-flight retry or a server-side model
 // fallback can never leave partial text behind.
-async function runFreeform({ messages, systemFor, injected, label, useRefs }) {
+async function runFreeform({ messages, systemFor, injected, label, useRefs, reportId }) {
   // The Gemini leg of free text — the fallback when the whole-text Claude
   // pipeline can't run (and the primary when MODEL_CHAT/MODEL_RADQA_GROUNDED
   // point at Gemini). Either configured model may be a claude id, so never
@@ -1708,7 +1816,8 @@ async function runFreeform({ messages, systemFor, injected, label, useRefs }) {
   const latencyMs = Date.now() - t0;
   const freeformLabel = label || (searchEnabled ? 'assist_radqa' : 'assist_freetext');
   const { cost, api_call_id } = await recordUsage({
-    model: r.served, label: freeformLabel, usage: r.usage, grounded: searchEnabled, latency_ms: latencyMs
+    model: r.served, label: freeformLabel, usage: r.usage, grounded: searchEnabled, latency_ms: latencyMs,
+    report_id: reportId
   });
   logCall({ served: r.served, label: freeformLabel, injected, u: r.usage, cost, grounded: searchEnabled, finishReason: r.finishReason, ms: latencyMs });
 
@@ -1745,15 +1854,22 @@ async function runFreeform({ messages, systemFor, injected, label, useRefs }) {
 // the response leaves. References ON runs Anthropic's web search server tool
 // and returns the same citations shape as the Gemini grounded path, so the
 // client renders either identically. null → Gemini fallback (runFreeform).
-async function runClaudeFreeform({ message, history, useRefs, system, label, model, appendReferences = true }) {
+// `ref` (an attached report, see loadReference) adds its redacted
+// findings/impression as a second system block; its texts go FIRST into the
+// redaction so their token numbering does not depend on the message or the
+// history — the block stays byte-stable across turns and the cache can hit.
+async function runClaudeFreeform({ message, history, useRefs, system, label, model, appendReferences = true, ref }) {
   if (!claude.configured) return null;
   model = model || (useRefs ? MODEL_RADQA_GROUNDED : MODEL_CHAT);
   label = label || (useRefs ? 'assist_radqa' : 'assist_freetext');
+  const reportId = ref ? ref.id : null;
   try {
     const kept = budgetHistory(history);
-    const texts = { message };
+    const texts = {};
+    if (ref) { texts.ref_findings = ref.findings; texts.ref_impression = ref.impression; }
+    texts.message = message;
     kept.forEach((h, i) => { texts['h' + i] = h.content; });
-    const red = await redactReversible(texts, null);
+    const red = await redactReversible(texts, reportId);
     if (!red.ok) return null;
     // Knowledge/exemplar selection reads the ORIGINAL text server-side (its
     // detect call runs on Gemini, which may see identifiable text); only the
@@ -1773,14 +1889,16 @@ async function runClaudeFreeform({ message, history, useRefs, system, label, mod
     const t0 = Date.now();
     const r = await llmGenerate({
       model,
-      system: systemText,
+      system: ref
+        ? [systemText, referenceBlock(ref.study_type, red.texts.ref_findings, red.texts.ref_impression)]
+        : systemText,
       contents: toContents(msgs),
       maxTokens: 8000, effort: FREEFORM_EFFORT,
       deidentified: true, redactedFullText: true, grounding: !!useRefs
     });
     const ms = Date.now() - t0;
     const { cost, api_call_id } = await recordUsage({
-      model: r.served, label, usage: r.usage, grounded: !!useRefs, latency_ms: ms
+      model: r.served, label, usage: r.usage, grounded: !!useRefs, latency_ms: ms, report_id: reportId
     });
     logCall({ served: r.served, label, injected, u: r.usage, cost, grounded: !!useRefs, finishReason: r.finishReason, ms });
 
@@ -1892,19 +2010,42 @@ function recordAssistAction(action) {
 
 app.post('/api/assist', async (req, res) => {
   try {
-    if (!assistValidate(req, res)) return;
-    const { action, message, template, prior } = req.body;
-    // Follow-up context comes from the ACTIVE CHAT's stored messages, never
-    // from the request: a client-supplied history is ignored, so no other
-    // chat's text can enter this payload (a de-id property as much as a UX
-    // one — the redaction map stays per-request). chat_id null = a chat the
-    // client has not persisted yet (no messages, so no history).
-    const chatId = parseChatId(req.body.chat_id);
-    if (chatId === false) return res.status(400).json({ error: 'chat_id must be a uuid or null' });
-    const history = chatId ? await loadChatHistory(chatId) : [];
-    recordAssistAction(action);
+    const { action, template, prior } = req.body;
     const instruction = action && ASSIST_ACTIONS[action] ? ASSIST_ACTIONS[action] : null;
-    const messages = assistMessages({ action, instruction, message, template, prior, history });
+    // The attached report is server state (the Main chat row), read here and
+    // never taken from the request. It feeds free text / Quick Rad Question,
+    // Ddx, and Generate Impression; Prelim, Generate Report and the other
+    // text actions work only from what the user supplies.
+    const refEligible = !instruction ? action !== 'prelim' : action === 'impression';
+    let ref = refEligible ? await loadReference().catch(() => null) : null;
+    // Generate Impression needs the report's FINDINGS to work from
+    if (ref && action === 'impression' && !ref.findings) ref = null;
+    const fromRef = !!ref && (action === 'ddx' || action === 'impression');
+    if (!assistValidate(req, res, fromRef)) return;
+    const typed = typeof req.body.message === 'string' ? req.body.message.trim() : '';
+    const message = typed ||
+      (action === 'ddx' ? 'Give the differential for the principal finding in the referenced report.' : '');
+    // Follow-up context comes from the conversation's STORED messages, never
+    // from the request: a client-supplied history is ignored, so the server
+    // alone decides what text enters a payload (a de-id property as much as
+    // a UX one — the redaction map stays per-request).
+    const history = await loadChatHistory();
+    recordAssistAction(action);
+    // Generate Impression with a report attached: its findings are the body;
+    // typed text is extra instruction. (Gemini-fallback shape — the Claude
+    // pipeline composes the same thing from redacted parts.)
+    const bodyMessage = (ref && action === 'impression')
+      ? ref.findings + (typed ? `\n\nADDITIONAL INSTRUCTIONS FROM THE USER:\n${typed}` : '')
+      : message;
+    const messages = assistMessages({ action, instruction, message: bodyMessage, template, prior, history });
+    // Every answer produced with the report in context says so: the client
+    // stamps the stored exchange with the id and offers "Apply to draft"
+    // when the answer looks like revised report text.
+    const send = body => res.json(ref
+      ? { ...body, referenced_report_id: ref.id,
+          apply_to_draft: offersReportEdit(action, body.text, ref) }
+      : body);
+    const refSystem = sys => (ref ? [sys, referenceBlock(ref.study_type, ref.findings, ref.impression)] : sys);
 
     // Ddx: ranked differential, link-free by default. Asking for
     // references/links turns on web search and the Radiopaedia + StatDx
@@ -1912,24 +2053,26 @@ app.post('/api/assist', async (req, res) => {
     // Google grounding when links are wanted) when it can't run.
     if (action === 'ddx') {
       const wantLinks = wantsDdxLinks(message);
-      const ddxSystem = DDX_SYSTEM + (wantLinks ? DDX_LINKS_ADDENDUM : '');
+      const prefs = await getPreferencesBlock();
+      const ddxSystem = DDX_SYSTEM + (wantLinks ? DDX_LINKS_ADDENDUM : '') +
+        (ref ? DDX_REFERENCE_ADDENDUM : '') + prefs;
       let out = providerFor(MODEL_DDX) === 'claude'
         ? await runClaudeFreeform({
             message, history, useRefs: wantLinks, model: MODEL_DDX, label: 'assist_ddx',
-            system: ddxSystem + CLAUDE_REDACTED_CONTRACT, appendReferences: false
+            system: ddxSystem + CLAUDE_REDACTED_CONTRACT, appendReferences: false, ref
           })
         : null;
       if (!out) {
         out = await runFreeform({
-          messages, systemFor: () => ddxSystem, injected: 0,
-          useRefs: wantLinks, label: 'assist_ddx'
+          messages, systemFor: () => refSystem(ddxSystem), injected: estimateTokens(prefs),
+          useRefs: wantLinks, label: 'assist_ddx', reportId: ref ? ref.id : null
         });
       }
       out.text = applyStatdxLinks(out.text);
       // Links live inline per entity; no trailing References block or
       // client-side citation appendix for Ddx.
       out.citations = [];
-      return res.json({ type: 'text', ...out });
+      return send({ type: 'text', ...out });
     }
 
     // Prelim: on-call preliminary report block from scattered notes.
@@ -1945,14 +2088,15 @@ app.post('/api/assist', async (req, res) => {
       // toggle states (references ON adds Anthropic web search); null means
       // it couldn't run and Gemini takes the request.
       if (providerFor(useRefs ? MODEL_RADQA_GROUNDED : MODEL_CHAT) === 'claude') {
-        const out = await runClaudeFreeform({ message, history, useRefs });
-        if (out) return res.json({ type: 'text', ...out });
+        const out = await runClaudeFreeform({ message, history, useRefs, ref });
+        if (out) return send({ type: 'text', ...out });
       }
       const { systemFor, injected } = await freeformSystemFactory(message);
       const out = await runFreeform({
-        messages, systemFor, injected, useRefs, label: useRefs ? 'assist_radqa' : 'assist_freetext'
+        messages, systemFor: searchOn => refSystem(systemFor(searchOn)), injected, useRefs,
+        label: useRefs ? 'assist_radqa' : 'assist_freetext', reportId: ref ? ref.id : null
       });
-      return res.json({ type: 'text', ...out });
+      return send({ type: 'text', ...out });
     }
 
     const actionModel = ACTION_MODEL[action] || MODEL_REPORT;
@@ -1970,7 +2114,7 @@ app.post('/api/assist', async (req, res) => {
     // (section extraction → reversible redaction → Claude → restoration →
     // reassembly); null falls back to Gemini, which the BAA covers.
     if (providerFor(actionModel) === 'claude') {
-      claudeOut = await runClaudeAssist({ action, model: actionModel, message, template, prior, timing });
+      claudeOut = await runClaudeAssist({ action, model: actionModel, message, template, prior, timing, ref });
     }
     if (claudeOut && claudeOut.describe) {
       return res.json({
@@ -1989,8 +2133,12 @@ app.post('/api/assist', async (req, res) => {
       // Claude now, so every pipeline miss lands on MODEL_GEMINI_FALLBACK.
       const geminiModel = providerFor(actionModel) === 'claude' ? MODEL_GEMINI_FALLBACK : actionModel;
       servedModel = geminiModel;
-      const { system, injected, studyType } = await actionSystemFor(action, message, template);
+      // An attached report already names its study type — no detect call
+      const { system, injected, studyType } = ref
+        ? { ...(await buildKnowledgeSystem(ASSIST_SYSTEM, ref.study_type, action)), studyType: ref.study_type }
+        : await actionSystemFor(action, message, template);
       text = await llmText({
+        reportId: ref ? ref.id : undefined,
         model: geminiModel,
         // Ledger call_type: 'assist_<action>', except synthesize which is its own
         label: action === 'synthesize' ? 'synthesize' : 'assist_' + action,
@@ -2031,7 +2179,7 @@ app.post('/api/assist', async (req, res) => {
       }
     }
 
-    res.json({ type: 'text', text, model: servedModel, latency_ms, api_call_id: timing.api_call_id || null });
+    send({ type: 'text', text, model: servedModel, latency_ms, api_call_id: timing.api_call_id || null });
   } catch (error) {
     console.error('Assist error:', error.message);
     res.status(500).json({ error: 'Assist request failed', details: error.message });
@@ -2042,7 +2190,7 @@ app.post('/api/assist/feedback', async (req, res) => {
   if (!requireDb(res)) return;
   try {
     const { action_type, user_input, model_response, rating, comment, model, latency_ms, api_call_id } = req.body;
-    const chatId = parseChatId(req.body.chat_id) || null;   // bad/unknown → unlinked, never a failure
+    const chatId = MAIN_CHAT_ID;   // one conversation — every feedback row links to it
     if (rating !== 'up' && rating !== 'down') {
       return res.status(400).json({ error: 'rating must be "up" or "down"' });
     }
@@ -2064,168 +2212,191 @@ app.post('/api/assist/feedback', async (req, res) => {
   }
 });
 
-// ============ Assist chats (persistent, cross-device) ============
-// Every Assist exchange lives in a chat (assist_chats); the old single global
-// stream became the "Earlier conversations" chat at migration. History sent
-// to the model is read per chat (see /api/assist), so chats are context
-// islands. Chat text can carry pasted report content, so chats have the same
-// scrub obligation as reports: a per-chat Scrub action and a daily
-// inactivity scrub (14 days, Cloud Scheduler → /api/chats/scrub-inactive).
-// No endpoint returns chat text in bulk today (GET /api/assist/messages is
-// the one-chat UI read); any future export of chat text must scrub
-// unscrubbed chats in memory the way /api/training/impression-pairs does.
+// ============ Assist conversation (one persistent chat) ============
+// Assist is a single conversation again. The chats tables stay (2026-11
+// schema), but every exchange is routed to ONE canonical row — "Main",
+// MAIN_CHAT_ID — and the startup migration folds every earlier chat's
+// messages into it (see ensureChatSchema). History for the model is read
+// from that one stream, server-side, token-budgeted (budgetHistory).
+// Chat text can carry pasted report content, so it has a scrub obligation:
+// the daily Cloud Scheduler job destructively scrubs every message older
+// than 14 days (per message, idempotent — scrubOldMessages below).
+// No endpoint returns chat text in bulk beyond the UI read; any future
+// export must scrub unscrubbed messages in memory the way
+// /api/training/impression-pairs does.
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// uuid string → itself · null/undefined/'' → null · anything else → false
-function parseChatId(v) {
-  if (v === null || v === undefined || v === '') return null;
-  return (typeof v === 'string' && UUID_RE.test(v)) ? v.toLowerCase() : false;
-}
+// Fixed id, so nothing has to look the row up; MAIN_CHAT_ID overrides it
+// (e.g. to adopt an existing row). The migration creates the row if missing.
+const MAIN_CHAT_ID = UUID_RE.test(process.env.MAIN_CHAT_ID || '')
+  ? process.env.MAIN_CHAT_ID.toLowerCase()
+  : '00000000-0000-4000-8000-0000000000fd';
 
-// The follow-up context for a model call: this chat's most recent turns,
-// oldest first (budgetHistory trims to its token budget from the newest end).
+// The follow-up context for a model call: the conversation's most recent
+// turns, oldest first (budgetHistory trims to its token budget from the
+// newest end).
 const CHAT_HISTORY_ROWS = 24;
-async function loadChatHistory(chatId) {
+async function loadChatHistory() {
   if (!db.configured) return [];
   const rows = await db.many(
-    `select role, content from assist_messages where chat_id = $1 order by id desc limit $2`,
-    [chatId, CHAT_HISTORY_ROWS]);
+    `select role, content from assist_messages where chat_id = $1
+      order by created_at desc, id desc limit $2`,
+    [MAIN_CHAT_ID, CHAT_HISTORY_ROWS]);
   return rows.reverse();
 }
 
-const CHAT_COLS = `c.id, c.title, c.pinned, c.created_at, c.updated_at, c.last_action_type, c.scrubbed_at,
-  (select count(*)::int from assist_messages m where m.chat_id = c.id) as message_count`;
-const chatById = id => db.one(`select ${CHAT_COLS} from assist_chats c where c.id = $1`, [id]);
+// ---- Referenced report (the attachment on the Main chat row) ----
+// What a report contributes as context: study type + the FINDINGS and
+// IMPRESSION sections of its current text (attending final when one is
+// saved, else the draft). Section-parsed here so header sections — where the
+// identifiers live — never reach a prompt on either provider. null when the
+// text has neither heading: there is nothing safe to send.
+function referenceFromReport(row) {
+  if (!row) return null;
+  const parts = splitReportSections(row.final_text || row.draft_text);
+  if (!parts || (!parts.findings && !parts.impression)) return null;
+  return {
+    id: row.id,
+    study_type: row.study_type || null,
+    study_id_label: row.study_id_label || null,
+    created_at: row.created_at,
+    status: row.final_saved_at ? 'final' : 'draft',
+    final: !!row.final_saved_at,
+    findings: parts.findings || '',
+    impression: parts.impression || ''
+  };
+}
+const REFERENCE_COLS = 'r.id, r.study_type, r.study_id_label, r.created_at, r.final_saved_at, r.draft_text, r.final_text';
+async function loadReference() {
+  if (!db.configured) return null;
+  return referenceFromReport(await db.one(
+    `select ${REFERENCE_COLS} from assist_chats c join reports r on r.id = c.referenced_report_id
+      where c.id = $1`, [MAIN_CHAT_ID]));
+}
 
-const cleanTitle = t => (typeof t === 'string' ? t.replace(/\s+/g, ' ').trim().slice(0, 120) : '');
+// Does this answer look like revised report text worth staging on the Draft
+// page? Deliberately generous — the button only OFFERS; the staging pass
+// (apply-assist) is what decides, and returns no edits when there are none.
+// Never for a report whose attending final is saved: that draft is closed.
+function offersReportEdit(action, text, ref) {
+  if (!ref || ref.final || typeof text !== 'string' || !text.trim()) return false;
+  if (action === 'ddx' || action === 'radqa') return false;
+  if (action === 'impression') return true;
+  if (/^[ \t]*(?:\*\*)?[ \t]*(?:FINDINGS|IMPRESSION)\b[ \t]*:?/im.test(text)) return true;
+  // Otherwise: does some sentence of the answer rework a sentence of the
+  // report? An edited sentence is no longer verbatim, so compare words — most
+  // of a report sentence's words reappearing in one answer sentence.
+  const units = t => String(t).split(/\n+|(?<=[.!?])\s+/)
+    .map(u => new Set(u.toLowerCase().match(/[a-z0-9.]+/g) || []))
+    .filter(w => w.size >= 5);
+  const answer = units(text);
+  return units(ref.findings + '\n' + ref.impression).some(rw =>
+    answer.some(aw => {
+      let shared = 0;
+      for (const w of rw) if (aw.has(w)) shared++;
+      return shared / rw.size >= 0.7;
+    }));
+}
 
-// Pinned first, then most recently active
-app.get('/api/chats', async (req, res) => {
+app.get('/api/assist/reference', async (req, res) => {
   if (!requireDb(res)) return;
   try {
-    const rows = await db.many(
-      `select ${CHAT_COLS} from assist_chats c order by c.pinned desc, c.updated_at desc limit 500`);
-    res.json({ chats: rows });
+    const row = await db.one(`select referenced_report_id from assist_chats where id = $1`, [MAIN_CHAT_ID]);
+    const reference = await loadReference();
+    // Attached but unusable (headings edited away since): say so rather than
+    // silently showing nothing
+    res.json({
+      reference,
+      ...(row && row.referenced_report_id && !reference ? { unavailable: row.referenced_report_id } : {})
+    });
   } catch (error) {
-    console.error('Chats list error:', error.message);
-    res.status(500).json({ error: 'Failed to load chats', details: error.message });
+    console.error('Reference load error:', error.message);
+    res.status(500).json({ error: 'Failed to load the referenced report', details: error.message });
   }
 });
 
-app.post('/api/chats', async (req, res) => {
+// Attach (report_id) or detach (null). One report at a time: a new pick
+// replaces the old one.
+app.put('/api/assist/reference', async (req, res) => {
   if (!requireDb(res)) return;
   try {
-    const title = cleanTitle(req.body && req.body.title) || 'New chat';
-    const row = await db.one(`insert into assist_chats (title) values ($1) returning id`, [title]);
-    res.json({ chat: await chatById(row.id) });
-  } catch (error) {
-    console.error('Chat create error:', error.message);
-    res.status(500).json({ error: 'Failed to create chat', details: error.message });
-  }
-});
-
-// Rename and/or pin. A user-set title is simply the title from then on — the
-// auto-title is only ever written at creation, so nothing can replace it.
-app.patch('/api/chats/:id', async (req, res) => {
-  if (!requireDb(res)) return;
-  const id = parseChatId(req.params.id);
-  if (!id) return res.status(400).json({ error: 'Bad chat id' });
-  try {
-    const sets = [];
-    const params = [id];
-    if (req.body && 'title' in req.body) {
-      const t = cleanTitle(req.body.title);
-      if (!t) return res.status(400).json({ error: 'Title cannot be empty' });
-      params.push(t); sets.push(`title = $${params.length}`);
+    const id = req.body && req.body.report_id;
+    if (id === null || id === undefined || id === '') {
+      await db.query(`update assist_chats set referenced_report_id = null where id = $1`, [MAIN_CHAT_ID]);
+      return res.json({ reference: null });
     }
-    if (req.body && 'pinned' in req.body) {
-      params.push(!!req.body.pinned); sets.push(`pinned = $${params.length}`);
+    if (typeof id !== 'string') return res.status(400).json({ error: 'report_id must be a report id or null' });
+    const reference = referenceFromReport(await db.one(
+      `select ${REFERENCE_COLS} from reports r where r.id = $1`, [id]));
+    if (!reference) {
+      const exists = await db.one(`select 1 from reports where id = $1`, [id]);
+      return res.status(exists ? 422 : 404).json({
+        error: exists
+          ? 'This report has no FINDINGS or IMPRESSION heading, so there is nothing that can be referenced safely.'
+          : 'Report not found'
+      });
     }
-    if (!sets.length) return res.status(400).json({ error: 'Nothing to update' });
-    const r = await db.query(`update assist_chats set ${sets.join(', ')} where id = $1`, params);
-    if (!r.rowCount) return res.status(404).json({ error: 'Chat not found' });
-    res.json({ chat: await chatById(id) });
+    const r = await db.query(`update assist_chats set referenced_report_id = $2 where id = $1`, [MAIN_CHAT_ID, id]);
+    if (!r.rowCount) return res.status(503).json({ error: 'Conversation is not initialised yet — try again in a moment' });
+    res.json({ reference });
   } catch (error) {
-    console.error('Chat update error:', error.message);
-    res.status(500).json({ error: 'Failed to update chat', details: error.message });
+    console.error('Reference save error:', error.message);
+    res.status(500).json({ error: 'Failed to attach the report', details: error.message });
   }
 });
 
-// Messages cascade (FK); feedback rows keep their text and lose the link
-// (FK on delete set null).
-app.delete('/api/chats/:id', async (req, res) => {
-  if (!requireDb(res)) return;
-  const id = parseChatId(req.params.id);
-  if (!id) return res.status(400).json({ error: 'Bad chat id' });
-  try {
-    const r = await db.query(`delete from assist_chats where id = $1`, [id]);
-    if (!r.rowCount) return res.status(404).json({ error: 'Chat not found' });
-    res.json({ success: true });
-  } catch (error) {
-    console.error('Chat delete error:', error.message);
-    res.status(500).json({ error: 'Failed to delete chat', details: error.message });
-  }
-});
-
-// Destructive scrub of one chat: title + every message, pattern pass plus the
-// model pass in batches (one long chat can't go to the model in one piece).
-// scrubbed_at is stamped only when every model batch ran — otherwise the
-// pattern pass is applied and the chat stays eligible for a retry, exactly
-// as reports behave. Idempotent. Logs counts only.
+// Destructive scrub by MESSAGE AGE: every assist_messages row older than
+// `days` whose scrubbed_at is null gets the pattern pass plus the model pass
+// (in batches — a long stream can't go to the model in one piece).
+// scrubbed_at is stamped per message, and only for batches whose model pass
+// ran; a degraded batch keeps the pattern-pass result and stays eligible for
+// the next run, exactly as reports behave. A stamped message is never
+// visited again, so the job is idempotent per message. Bounded per run so a
+// backlog drains over a few days. Logs counts only — never text.
 const CHAT_SCRUB_BATCH_CHARS = 40000;
-async function scrubChat(chatId) {
-  const chat = await db.one(`select id, title from assist_chats where id = $1`, [chatId]);
-  if (!chat) return null;
-  const rows = await db.many(`select id, content from assist_messages where chat_id = $1 order by id`, [chatId]);
-  const items = [{ key: 'title', text: chat.title || '' }, ...rows.map(r => ({ key: String(r.id), text: r.content }))];
+const CHAT_SCRUB_MAX_MESSAGES = 400;
+// Name kept from the per-chat era so the deployed variable still applies
+const CHAT_SCRUB_IDLE_DAYS = parseInt(process.env.CHAT_SCRUB_IDLE_DAYS, 10) || 14;
+async function scrubOldMessages(days = CHAT_SCRUB_IDLE_DAYS, limit = CHAT_SCRUB_MAX_MESSAGES) {
+  const rows = await db.many(
+    `select id, content from assist_messages
+      where scrubbed_at is null and created_at < now() - ($1::int * interval '1 day')
+      order by id asc limit $2`, [days, limit]);
   const batches = [];
   let cur = [], size = 0;
-  for (const it of items) {
-    if (cur.length && size + it.text.length > CHAT_SCRUB_BATCH_CHARS) { batches.push(cur); cur = []; size = 0; }
-    cur.push(it); size += it.text.length;
+  for (const r of rows) {
+    const len = (r.content || '').length;
+    if (cur.length && size + len > CHAT_SCRUB_BATCH_CHARS) { batches.push(cur); cur = []; size = 0; }
+    cur.push(r); size += len;
   }
   if (cur.length) batches.push(cur);
   const counts = {};
-  let modelOk = true, modelApplied = 0, changed = 0;
+  let scrubbed = 0, changed = 0, modelApplied = 0, failedBatches = 0;
   for (const batch of batches) {
-    const texts = Object.fromEntries(batch.map(it => [it.key, it.text]));
-    const s = await scrubTexts(texts, null);
-    modelOk = modelOk && s.modelOk;
-    modelApplied += s.modelApplied;
-    for (const [t, n] of Object.entries(s.counts)) counts[t] = (counts[t] || 0) + n;
-    for (const it of batch) {
-      const out = s.texts[it.key];
-      if (typeof out !== 'string' || out === it.text) continue;
-      changed++;
-      if (it.key === 'title') await db.query(`update assist_chats set title = $2 where id = $1`, [chatId, out]);
-      else await db.query(`update assist_messages set content = $2 where id = $1`, [Number(it.key), out]);
-    }
-  }
-  if (modelOk) await db.query(`update assist_chats set scrubbed_at = now() where id = $1`, [chatId]);
-  console.log(`[scrub] chat=${chatId} messages=${rows.length} changed=${changed} pattern=${JSON.stringify(counts)} model_applied=${modelApplied} model_ok=${modelOk}`);
-  return { chat_id: chatId, messages: rows.length, changed, counts, model_applied: modelApplied, model_ok: modelOk };
-}
-
-// Daily job body: every chat idle for `days` and not yet scrubbed. Bounded per
-// run so a backlog drains over a few days rather than one long request.
-const CHAT_SCRUB_IDLE_DAYS = parseInt(process.env.CHAT_SCRUB_IDLE_DAYS, 10) || 14;
-async function scrubInactiveChats(days = CHAT_SCRUB_IDLE_DAYS, limit = 50) {
-  const due = await db.many(
-    `select id from assist_chats
-      where scrubbed_at is null and updated_at < now() - ($1::int * interval '1 day')
-      order by updated_at asc limit $2`, [days, limit]);
-  const results = [];
-  for (const row of due) {
     try {
-      results.push(await scrubChat(row.id));
+      const s = await scrubTexts(Object.fromEntries(batch.map(r => [String(r.id), r.content])), null);
+      modelApplied += s.modelApplied;
+      for (const [t, n] of Object.entries(s.counts)) counts[t] = (counts[t] || 0) + n;
+      for (const r of batch) {
+        const out = s.texts[String(r.id)];
+        const differs = typeof out === 'string' && out !== r.content;
+        if (differs) changed++;
+        // scrubbed_at is null in the WHERE too: two overlapping runs can't
+        // both rewrite the same row
+        await db.query(
+          `update assist_messages
+              set content = $2, scrubbed_at = case when $3 then now() else scrubbed_at end
+            where id = $1 and scrubbed_at is null`,
+          [r.id, differs ? out : r.content, s.modelOk]);
+      }
+      if (s.modelOk) scrubbed += batch.length; else failedBatches++;
     } catch (e) {
-      console.error(`[scrub] inactive chat ${row.id} failed: ${e.message}`);
-      results.push({ chat_id: row.id, error: e.message });
+      failedBatches++;
+      console.error(`[scrub] message batch failed (${batch.length} messages): ${e.message}`);
     }
   }
-  const scrubbed = results.filter(r => r && r.model_ok).length;
-  console.log(`[scrub] inactive-chat run: due=${due.length} scrubbed=${scrubbed} idle_days=${days}`);
-  return { due: due.length, scrubbed, idle_days: days, results };
+  console.log(`[scrub] message-age run: due=${rows.length} scrubbed=${scrubbed} changed=${changed} pattern=${JSON.stringify(counts)} model_applied=${modelApplied} failed_batches=${failedBatches} max_age_days=${days}`);
+  return { due: rows.length, scrubbed, changed, counts, model_applied: modelApplied, failed_batches: failedBatches, max_age_days: days };
 }
 
 // Who may trigger the scheduled scrub: a signed-in user (manual run), Cloud
@@ -2257,46 +2428,32 @@ async function schedulerAuthorized(req) {
   return null;
 }
 
+// The path keeps its per-chat-era name so the Cloud Scheduler job needs no
+// change; what it runs is the message-age scrub above.
 app.post('/api/chats/scrub-inactive', async (req, res) => {
   const via = await schedulerAuthorized(req);
   if (!via) return res.status(401).json({ error: 'Not authorized' });
   if (!requireDb(res)) return;
   try {
     const days = Math.max(1, parseInt(req.query.days, 10) || CHAT_SCRUB_IDLE_DAYS);
-    const out = await scrubInactiveChats(days);
+    const out = await scrubOldMessages(days);
     res.json({ via, ...out });
   } catch (error) {
-    console.error('Inactive chat scrub error:', error.message);
-    res.status(500).json({ error: 'Inactive chat scrub failed', details: error.message });
+    console.error('Message scrub error:', error.message);
+    res.status(500).json({ error: 'Message scrub failed', details: error.message });
   }
 });
 
-app.post('/api/chats/:id/scrub', async (req, res) => {
-  if (!requireDb(res)) return;
-  const id = parseChatId(req.params.id);
-  if (!id) return res.status(400).json({ error: 'Bad chat id' });
-  try {
-    const out = await scrubChat(id);
-    if (!out) return res.status(404).json({ error: 'Chat not found' });
-    res.json({ ...out, chat: await chatById(id) });
-  } catch (error) {
-    console.error('Chat scrub error:', error.message);
-    res.status(500).json({ error: 'Chat scrub failed', details: error.message });
-  }
-});
-
-// One chat's messages, oldest-first for rendering. Capped at the newest N;
-// older rows stay in the database untouched.
+// The conversation's messages, oldest-first for rendering. Capped at the
+// newest N; older rows stay in the database untouched.
 app.get('/api/assist/messages', async (req, res) => {
   if (!requireDb(res)) return;
-  const chatId = parseChatId(req.query.chat_id);
-  if (!chatId) return res.status(400).json({ error: 'chat_id is required' });
   try {
     const limit = Math.min(parseInt(req.query.limit, 10) || 300, 1000);
     const rows = await db.many(
-      `select id, role, content, action_type, created_at from assist_messages
-        where chat_id = $1 order by id desc limit $2`,
-      [chatId, limit]);
+      `select id, role, content, action_type, created_at, referenced_report_id from assist_messages
+        where chat_id = $1 order by created_at desc, id desc limit $2`,
+      [MAIN_CHAT_ID, limit]);
     res.json({ messages: rows.reverse() });
   } catch (error) {
     console.error('Assist history error:', error.message);
@@ -2304,12 +2461,9 @@ app.get('/api/assist/messages', async (req, res) => {
   }
 });
 
-// Save one user+assistant exchange into a chat. chat_id null means "this is
-// the first exchange of a chat the client has not persisted yet": the chat
-// row is created in the same transaction (with the client's auto-title), so
-// an empty chat never exists in the database. The chat's updated_at and
-// last_action_type move with every exchange, and a previously scrubbed chat
-// becomes unscrubbed again — the new text has not been through the pass.
+// Save one user+assistant exchange. referenced_report_id is the id /api/assist
+// returned for this answer (the report that was in context) — kept on both
+// rows so the history shows what each exchange was grounded in.
 app.post('/api/assist/messages', async (req, res) => {
   if (!requireDb(res)) return;
   try {
@@ -2317,34 +2471,79 @@ app.post('/api/assist/messages', async (req, res) => {
     if (!user_text || !assistant_text) {
       return res.status(400).json({ error: 'user_text and assistant_text are required' });
     }
-    let chatId = parseChatId(req.body.chat_id);
-    if (chatId === false) return res.status(400).json({ error: 'chat_id must be a uuid or null' });
     const at = action_type || 'freeform';
-    const title = cleanTitle(req.body.title) || cleanTitle(String(user_text).split(/\s+/).slice(0, 6).join(' ')) || 'New chat';
-    chatId = await db.tx(async client => {
-      let id = chatId;
-      if (id) {
-        const r = await client.query(
-          `update assist_chats set updated_at = now(), last_action_type = $2, scrubbed_at = null where id = $1`,
-          [id, at]);
-        if (!r.rowCount) { const e = new Error('Chat not found'); e.status = 404; throw e; }
-      } else {
-        const r = await client.query(
-          `insert into assist_chats (title, last_action_type) values ($1, $2) returning id`, [title, at]);
-        id = r.rows[0].id;
-      }
+    const refId = typeof req.body.referenced_report_id === 'string' && REPORT_ID_RE.test(req.body.referenced_report_id)
+      ? req.body.referenced_report_id : null;
+    await db.tx(async client => {
+      const r = await client.query(
+        `update assist_chats set updated_at = now(), last_action_type = $2 where id = $1`, [MAIN_CHAT_ID, at]);
+      if (!r.rowCount) throw new Error('Conversation row is missing — the startup migration has not run');
       // One statement, two rows, in order — the identity ids keep the pair in sequence
       await client.query(
-        `insert into assist_messages (chat_id, role, content, action_type)
-         values ($1, 'user', $2, $4), ($1, 'assistant', $3, $4)`,
-        [id, user_text, assistant_text, at]);
-      return id;
+        `insert into assist_messages (chat_id, role, content, action_type, referenced_report_id)
+         values ($1, 'user', $2, $4, $5), ($1, 'assistant', $3, $4, $5)`,
+        [MAIN_CHAT_ID, user_text, assistant_text, at, refId]);
     });
-    res.json({ success: true, chat: await chatById(chatId) });
+    res.json({ success: true });
   } catch (error) {
-    if (error.status === 404) return res.status(404).json({ error: 'Chat not found' });
     console.error('Assist history save error:', error.message);
     res.status(500).json({ error: 'Failed to save chat history', details: error.message });
+  }
+});
+
+// "Clear conversation": delete every message of the one chat. The attached
+// report, feedback rows (their own table) and the cost ledger are untouched.
+app.delete('/api/assist/messages', async (req, res) => {
+  if (!requireDb(res)) return;
+  try {
+    const r = await db.query(`delete from assist_messages where chat_id = $1`, [MAIN_CHAT_ID]);
+    console.log(`[assist] conversation cleared: ${r.rowCount} messages deleted`);
+    res.json({ success: true, deleted: r.rowCount });
+  } catch (error) {
+    console.error('Clear conversation error:', error.message);
+    res.status(500).json({ error: 'Failed to clear the conversation', details: error.message });
+  }
+});
+
+// ---- Assist preferences (Settings page) ----
+app.get('/api/preferences', async (req, res) => {
+  if (!requireDb(res)) return;
+  try {
+    const row = await db.one(`select content, updated_at from user_preferences where user_id = $1`, [PREFS_USER]);
+    res.json({ content: row ? row.content : '', updated_at: row ? row.updated_at : null, max_chars: PREFS_MAX_CHARS });
+  } catch (error) {
+    console.error('Preferences load error:', error.message);
+    res.status(500).json({ error: 'Failed to load preferences', details: error.message });
+  }
+});
+
+// The text goes out in every Assist system prompt, so it is held to the
+// outbound standard at the door: anything the identifier patterns match is
+// refused (types only in the message — never the matched text).
+app.put('/api/preferences', async (req, res) => {
+  if (!requireDb(res)) return;
+  try {
+    const content = req.body && typeof req.body.content === 'string'
+      ? req.body.content.replace(/\r\n?/g, '\n').trim() : null;
+    if (content === null) return res.status(400).json({ error: 'content must be text' });
+    if (content.length > PREFS_MAX_CHARS) {
+      return res.status(400).json({ error: `Preferences are limited to ${PREFS_MAX_CHARS} characters (this is ${content.length}).` });
+    }
+    const types = Object.keys(scrub.patternScrub(content).counts);
+    if (types.length) {
+      return res.status(400).json({
+        error: `Preferences are sent with every Assist request, so they can't contain identifiers — found something that looks like: ${types.join(', ')}. Remove it and save again.`
+      });
+    }
+    const row = await db.one(
+      `insert into user_preferences (user_id, content, updated_at) values ($1, $2, now())
+       on conflict (user_id) do update set content = excluded.content, updated_at = excluded.updated_at
+       returning content, updated_at`, [PREFS_USER, content]);
+    invalidatePreferences();
+    res.json({ content: row.content, updated_at: row.updated_at, max_chars: PREFS_MAX_CHARS });
+  } catch (error) {
+    console.error('Preferences save error:', error.message);
+    res.status(500).json({ error: 'Failed to save preferences', details: error.message });
   }
 });
 
@@ -2476,27 +2675,44 @@ async function claudeDeidReview({ report, studyType, reportId, timing }) {
 // Read-out integration. Notes are the attending's feedback — free text about
 // the case, redacted with the same map so a name shared between notes and
 // findings gets one token. Only findings/impression of the DRAFT are sent.
-async function claudeDeidReadout({ draft, notes, studyType, reportId, timing }) {
+// The two things that stage edit cards against a draft from free text: the
+// attending's read-out notes, and an Assist answer ("Apply to draft"). Same
+// pipeline, validation and card shape; they differ only in prompt, labels and
+// the telemetry source.
+const STAGE_MODES = {
+  readout: {
+    system: READOUT_INTEGRATE_SYSTEM, profile: 'readout', label: 'readout_integrate',
+    category: 'readout', source: 'readout', schema: READOUT_EDITS_SCHEMA,
+    lead: 'Attending read-out feedback:'
+  },
+  assist: {
+    system: ASSIST_APPLY_SYSTEM, profile: 'assist_apply', label: 'assist_apply',
+    category: 'assist', source: 'assist', schema: ASSIST_APPLY_EDITS_SCHEMA,
+    lead: 'Assistant response to apply to the draft:'
+  }
+};
+
+async function claudeDeidReadout({ draft, notes, studyType, reportId, timing, mode = STAGE_MODES.readout }) {
   if (!claude.configured) return null;
   const parts = splitReportSections(draft);
   if (!parts || !parts.findings) {
-    console.warn('[deid] readout falling back to Gemini: no FINDINGS section parsed');
+    console.warn(`[deid] ${mode.label} falling back to Gemini: no FINDINGS section parsed`);
     return null;
   }
   const red = await redactReversible({ findings: parts.findings, impression: parts.impression || '', notes }, reportId);
   if (!red.ok) return null;
   const payload = `FINDINGS:\n${red.texts.findings}\n\nIMPRESSION:\n${red.texts.impression || '(none provided)'}`;
   const { system, injected } = await buildKnowledgeSystem(
-    READOUT_INTEGRATE_SYSTEM + CLAUDE_DEID_CONTRACT, studyType, 'readout', { scrubForClaude: true });
+    mode.system + CLAUDE_DEID_CONTRACT, studyType, mode.profile, { scrubForClaude: true });
   let text;
   try {
     text = await llmText({
-      model: MODEL_REVIEW, label: 'readout_integrate', system, injected,
-      message: `Attending read-out feedback:\n${red.texts.notes}\n\nResident's current draft (de-identified sections):\n\n${payload}`,
+      model: MODEL_REVIEW, label: mode.label, system, injected,
+      message: `${mode.lead}\n${red.texts.notes}\n\nResident's current draft (de-identified sections):\n\n${payload}`,
       maxTokens: 8000, timing, reportId, deidentified: true
     });
   } catch (e) {
-    if (e.code === 'PHI_GUARD') { console.warn(`[deid] readout falling back to Gemini: ${e.message}`); return null; }
+    if (e.code === 'PHI_GUARD') { console.warn(`[deid] ${mode.label} falling back to Gemini: ${e.message}`); return null; }
     throw e;
   }
   let rawEdits;
@@ -2504,7 +2720,7 @@ async function claudeDeidReadout({ draft, notes, studyType, reportId, timing }) 
     const parsed = parseModelJson(text);
     rawEdits = Array.isArray(parsed) ? parsed : (parsed.edits || []);
   } catch (e) {
-    console.error(`[deid] readout JSON parse failed (${text.length} chars): ${e.message}`);
+    console.error(`[deid] ${mode.label} JSON parse failed (${text.length} chars): ${e.message}`);
     return { rawEdits: [], predropped: [] };
   }
   const { edits, dropped } = validateAndRestoreEdits(rawEdits, payload, red.map);
@@ -2515,7 +2731,7 @@ async function claudeDeidReadout({ draft, notes, studyType, reportId, timing }) 
 // deliberately NOT sent on these — earlier turns are outside the redaction —
 // so pipeline actions are one-shot on the text provided. Returns
 // { text } | { describe: {findings, impression} } | null (→ Gemini fallback).
-async function runClaudeAssist({ action, model, message, template, prior, studyType, timing, label }) {
+async function runClaudeAssist({ action, model, message, template, prior, studyType, timing, label, ref }) {
   if (!claude.configured) return null;
   const callLabel = label || (action === 'synthesize' ? 'synthesize' : 'assist_' + action);
   try {
@@ -2556,6 +2772,22 @@ async function runClaudeAssist({ action, model, message, template, prior, studyT
         findings: scrub.restoreRedaction(String(parsed.findings || '').trim(), red.map),
         impression: scrub.restoreRedaction(String(parsed.impression || '').trim(), red.map)
       } };
+    }
+
+    if (action === 'impression' && ref) {
+      // Attached report: its FINDINGS are the body (typed text, if any, is
+      // extra instruction). Study type comes from the report — no detect call.
+      const red = await redactReversible({ body: ref.findings, extra: message || '' }, ref.id);
+      if (!red.ok) return null;
+      const { system, injected } = await buildKnowledgeSystem(
+        ASSIST_SYSTEM + CLAUDE_DEID_CONTRACT, ref.study_type, 'impression', { scrubForClaude: true });
+      const text = await llmText({
+        model, label: callLabel, system, injected,
+        message: `${ASSIST_ACTIONS.impression}\n\n${red.texts.body}` +
+          (red.texts.extra ? `\n\nADDITIONAL INSTRUCTIONS FROM THE USER:\n${red.texts.extra}` : ''),
+        maxTokens: 2000, effort: ACTION_EFFORT.impression, timing, deidentified: true, reportId: ref.id
+      });
+      return { text: scrub.restoreRedaction(text, red.map) };
     }
 
     if (action === 'impression') {
@@ -3782,8 +4014,81 @@ app.put('/api/reports/:id/read-out', async (req, res) => {
   }
 });
 
-// Turn read-out notes into targeted edit proposals (same shape as /api/draft/review;
-// the client renders the same accept/reject cards). Never rewrites the draft.
+// Free text → targeted edit proposals against a draft (same shape as
+// /api/draft/review; the client renders the same accept/reject cards).
+// Never rewrites the draft: every proposal must anchor on an exact substring
+// of it (original_text validation), and only a save from the Draft page
+// applies anything. `mode` picks read-out notes or an Assist answer.
+async function stageDraftEdits({ report, draft, notes, mode }) {
+  const timing = {};
+  let rawEdits = null;
+  let predropped = [];
+
+  // De-identified Claude pipeline first; null → Gemini (BAA) fallback below
+  if (providerFor(MODEL_REVIEW) === 'claude') {
+    const out = await claudeDeidReadout({ draft, notes, studyType: report.study_type, reportId: report.id, timing, mode });
+    if (out) {
+      rawEdits = out.rawEdits;
+      predropped = out.predropped;
+    }
+  }
+
+  if (!rawEdits) {
+    const geminiModel = providerFor(MODEL_REVIEW) === 'claude' ? MODEL_GEMINI_FALLBACK : MODEL_REVIEW;
+    const { system, injected } = await buildKnowledgeSystem(mode.system, report.study_type, mode.profile);
+    const text = await llmText({
+      model: geminiModel,
+      label: mode.label,
+      system,
+      injected,
+      message: `${mode.lead}\n${notes}\n\nResident's current draft:\n${draft}`,
+      maxTokens: 8000,
+      schema: mode.schema,
+      timing,
+      reportId: report.id
+    });
+    try {
+      const parsed = parseModelJson(text);
+      rawEdits = Array.isArray(parsed) ? parsed : (parsed.edits || []);
+    } catch (e) {
+      // Never log the payload — it quotes the draft and the notes
+      console.error(`${mode.label} JSON parse failed (${text.length} chars): ${e.message}`);
+      return [];
+    }
+  }
+  const relocate = originalRelocator(draft);
+  const candidates = rawEdits
+    .filter(e => e && typeof e.original_text === 'string' && typeof e.suggested_text === 'string')
+    .map(e => ({
+      original_text: relocate(e.original_text),
+      suggested_text: e.suggested_text,
+      reason: String(e.reason || ''),
+      category: mode.category,
+      ...(typeof e.target_section === 'string' && e.target_section.trim()
+        ? { target_section: e.target_section.trim() } : {})
+    }));
+  const edits = [];
+  const droppedEdits = [];
+  for (const e of candidates) {
+    if (draft.includes(e.original_text) && e.original_text !== e.suggested_text) edits.push(e);
+    else droppedEdits.push(e);
+  }
+  droppedEdits.push(...predropped);
+
+  // Telemetry — same shape as the review pass; survivors come back with
+  // their event_id so the save can record each card's disposition
+  try {
+    await recordReviewEvents(report.id,
+      { source: mode.source, model: timing.model || MODEL_REVIEW,
+        latency_ms: timing.latency_ms, api_call_id: timing.api_call_id },
+      edits, droppedEdits);
+  } catch (e) {
+    console.error(`${mode.label} telemetry failed:`, e.message);
+  }
+  return edits;
+}
+
+// Turn read-out notes into edit cards
 app.post('/api/reports/:id/integrate-notes', async (req, res) => {
   if (!requireDb(res)) return;
   try {
@@ -3799,76 +4104,33 @@ app.post('/api/reports/:id/integrate-notes', async (req, res) => {
     if (!notes.trim()) {
       return res.status(400).json({ error: 'No read-out notes to integrate' });
     }
-
-    const timing = {};
-    let rawEdits = null;
-    let predropped = [];
-
-    // De-identified Claude pipeline first; null → Gemini (BAA) fallback below
-    if (providerFor(MODEL_REVIEW) === 'claude') {
-      const out = await claudeDeidReadout({ draft, notes, studyType: report.study_type, reportId: report.id, timing });
-      if (out) {
-        rawEdits = out.rawEdits;
-        predropped = out.predropped;
-      }
-    }
-
-    if (!rawEdits) {
-      const geminiModel = providerFor(MODEL_REVIEW) === 'claude' ? MODEL_GEMINI_FALLBACK : MODEL_REVIEW;
-      const { system, injected } = await buildKnowledgeSystem(READOUT_INTEGRATE_SYSTEM, report.study_type, 'readout');
-      const text = await llmText({
-        model: geminiModel,
-        label: 'readout_integrate',
-        system,
-        injected,
-        message: `Attending read-out feedback:\n${notes}\n\nResident's current draft:\n${draft}`,
-        maxTokens: 8000,
-        schema: READOUT_EDITS_SCHEMA,
-        timing,
-        reportId: report.id
-      });
-      try {
-        const parsed = parseModelJson(text);
-        rawEdits = Array.isArray(parsed) ? parsed : (parsed.edits || []);
-      } catch (e) {
-        // Never log the payload — it quotes the draft and the notes
-        console.error(`Integrate JSON parse failed (${text.length} chars): ${e.message}`);
-        return res.json({ edits: [] });
-      }
-    }
-    const relocate = originalRelocator(draft);
-    const candidates = rawEdits
-      .filter(e => e && typeof e.original_text === 'string' && typeof e.suggested_text === 'string')
-      .map(e => ({
-        original_text: relocate(e.original_text),
-        suggested_text: e.suggested_text,
-        reason: String(e.reason || ''),
-        category: 'readout',
-        ...(typeof e.target_section === 'string' && e.target_section.trim()
-          ? { target_section: e.target_section.trim() } : {})
-      }));
-    const edits = [];
-    const droppedEdits = [];
-    for (const e of candidates) {
-      if (draft.includes(e.original_text) && e.original_text !== e.suggested_text) edits.push(e);
-      else droppedEdits.push(e);
-    }
-    droppedEdits.push(...predropped);
-
-    // Telemetry — same shape as the review pass, source 'readout'
-    try {
-      await recordReviewEvents(report.id,
-        { source: 'readout', model: timing.model || MODEL_REVIEW,
-          latency_ms: timing.latency_ms, api_call_id: timing.api_call_id },
-        edits, droppedEdits);
-    } catch (e) {
-      console.error('readout telemetry failed:', e.message);
-    }
-
-    res.json({ edits });
+    res.json({ edits: await stageDraftEdits({ report, draft, notes, mode: STAGE_MODES.readout }) });
   } catch (error) {
     console.error('Integrate notes error:', error.message);
     res.status(500).json({ error: 'Integration failed', details: error.message });
+  }
+});
+
+// "Apply to draft" from Assist: an answer that revises report text becomes
+// edit cards on the Draft page. Chat never writes draft_text — this only
+// PROPOSES; accepting cards and saving goes through PUT /api/reports/:id
+// like every other edit.
+app.post('/api/reports/:id/apply-assist', async (req, res) => {
+  if (!requireDb(res)) return;
+  try {
+    const report = await db.one(`select * from reports where id = $1`, [req.params.id]);
+    if (!report) return res.status(404).json({ error: 'Report not found' });
+    if (report.final_saved_at) {
+      return res.status(409).json({ error: 'This report already has its attending final saved — the draft is closed.' });
+    }
+    const draft = (typeof req.body.draft_text === 'string' && req.body.draft_text.trim())
+      ? req.body.draft_text : report.draft_text;
+    const assistText = typeof req.body.assist_text === 'string' ? req.body.assist_text.trim().slice(0, 40000) : '';
+    if (!assistText) return res.status(400).json({ error: 'assist_text is required' });
+    res.json({ edits: await stageDraftEdits({ report, draft, notes: assistText, mode: STAGE_MODES.assist }) });
+  } catch (error) {
+    console.error('Apply-assist error:', error.message);
+    res.status(500).json({ error: 'Could not stage the edits', details: error.message });
   }
 });
 
@@ -4546,7 +4808,7 @@ async function ensureTelemetrySchema() {
       create table if not exists review_events (
         id bigint generated always as identity primary key,
         report_id text not null references reports(id) on delete cascade,
-        source text not null check (source in ('review', 'readout')),
+        source text not null check (source in ('review', 'readout', 'assist')),
         model text,
         batch_id uuid not null,
         latency_ms int,
@@ -4571,6 +4833,18 @@ async function ensureTelemetrySchema() {
     await db.query(`create index if not exists review_events_category_idx on review_events (category)`);
     await db.query(`create index if not exists review_events_created_idx on review_events (created_at)`);
     await db.query(`alter table review_events add column if not exists api_call_id uuid references api_calls(id)`);
+    // 'assist' joined the sources with "Apply to draft" (2026-12): swap the
+    // check only when the stored definition predates it
+    const srcCheck = await db.one(
+      `select pg_get_constraintdef(oid) as def from pg_constraint
+        where conrelid = 'review_events'::regclass and conname = 'review_events_source_check'`);
+    if (!srcCheck || !/assist/.test(srcCheck.def)) {
+      await db.tx(async client => {
+        await client.query(`alter table review_events drop constraint if exists review_events_source_check`);
+        await client.query(`alter table review_events add constraint review_events_source_check
+                              check (source in ('review', 'readout', 'assist'))`);
+      });
+    }
     await db.query(`alter table assist_feedback add column if not exists model text`);
     await db.query(`alter table assist_feedback add column if not exists latency_ms int`);
     await db.query(`alter table assist_feedback add column if not exists api_call_id uuid references api_calls(id)`);
@@ -4591,10 +4865,16 @@ async function ensureTelemetrySchema() {
   }
 }
 
-// Chats schema + one-time migration, idempotent. Mirrored in supabase.sql.
-// Every pre-existing assist_messages row (the old single global stream) is
-// attached to one chat, "Earlier conversations", before chat_id becomes NOT
-// NULL — nothing is lost, and the count is logged so it can be checked.
+// Chats schema + migrations, idempotent. Mirrored in supabase.sql.
+//   2026-11  chats introduced; every pre-existing message attached to one
+//            chat ("Earlier conversations") before chat_id became NOT NULL.
+//   2026-12  back to ONE conversation: every message of every chat is
+//            reassigned to the canonical "Main" row (MAIN_CHAT_ID) and the
+//            emptied chat rows are deleted. Rows keep their ids and
+//            created_at, so the merged stream reads in true chronological
+//            order. All in one transaction that verifies the message count
+//            is unchanged and nothing is left behind before any chat row is
+//            deleted (messages cascade on chat delete, so the order matters).
 async function ensureChatSchema() {
   if (!db.configured) return;
   try {
@@ -4612,25 +4892,82 @@ async function ensureChatSchema() {
     await db.query(`alter table assist_messages add column if not exists chat_id uuid references assist_chats(id) on delete cascade`);
     await db.query(`create index if not exists assist_messages_chat_idx on assist_messages (chat_id, created_at)`);
     await db.query(`alter table assist_feedback add column if not exists chat_id uuid references assist_chats(id) on delete set null`);
-    const orphans = await db.one(`select count(*)::int as n, min(created_at) as first, max(created_at) as last
-                                    from assist_messages where chat_id is null`);
-    if (orphans && orphans.n > 0) {
-      const attached = await db.tx(async client => {
-        let chat = (await client.query(`select id from assist_chats where title = 'Earlier conversations' limit 1`)).rows[0];
-        if (!chat) {
-          chat = (await client.query(
-            `insert into assist_chats (title, created_at, updated_at) values ('Earlier conversations', $1, $2) returning id`,
-            [orphans.first, orphans.last])).rows[0];
-        }
-        const r = await client.query(`update assist_messages set chat_id = $1 where chat_id is null`, [chat.id]);
-        return r.rowCount;
-      });
-      console.log(`✅ Chats migration: attached ${attached} existing messages to "Earlier conversations"`);
+    // Scrub state moves from the chat to the message (the job is message-age
+    // based now); the reference marker records what each exchange was
+    // grounded in. No FK on the marker: it is history, and outlives a
+    // deleted report. The live attachment on the chat row does follow the
+    // report (set null on delete).
+    await db.query(`alter table assist_messages add column if not exists scrubbed_at timestamptz`);
+    await db.query(`alter table assist_messages add column if not exists referenced_report_id text`);
+    await db.query(`alter table assist_chats add column if not exists referenced_report_id text references reports(id) on delete set null`);
+    await db.query(`create index if not exists assist_messages_scrub_due_idx on assist_messages (created_at) where scrubbed_at is null`);
+
+    const result = await db.tx(async client => {
+      const one = async (sql, params) => (await client.query(sql, params)).rows[0];
+      const before = (await one(`select count(*)::int as n from assist_messages`)).n;
+      const others = (await one(`select count(*)::int as n from assist_chats where id <> $1`, [MAIN_CHAT_ID])).n;
+      await client.query(
+        `insert into assist_chats (id, title) values ($1, 'Main') on conflict (id) do nothing`, [MAIN_CHAT_ID]);
+      if (!others) {
+        // Steady state — only pre-chat orphans (none expected) to pick up
+        const r = await client.query(`update assist_messages set chat_id = $1 where chat_id is null`, [MAIN_CHAT_ID]);
+        return { before, moved: r.rowCount, deleted: 0 };
+      }
+      // A chat that had been scrubbed carries that fact onto its messages,
+      // so they are not sent through the model pass again
+      await client.query(
+        `update assist_messages m set scrubbed_at = c.scrubbed_at
+           from assist_chats c
+          where m.chat_id = c.id and c.id <> $1 and c.scrubbed_at is not null and m.scrubbed_at is null`,
+        [MAIN_CHAT_ID]);
+      const moved = (await client.query(
+        `update assist_messages set chat_id = $1 where chat_id is distinct from $1`, [MAIN_CHAT_ID])).rowCount;
+      await client.query(
+        `update assist_feedback set chat_id = $1 where chat_id is not null and chat_id <> $1`, [MAIN_CHAT_ID]);
+      const after = (await one(`select count(*)::int as n from assist_messages`)).n;
+      const stray = (await one(
+        `select count(*)::int as n from assist_messages where chat_id is distinct from $1`, [MAIN_CHAT_ID])).n;
+      if (after !== before || stray !== 0) {
+        throw new Error(`single-chat migration check failed (before=${before} after=${after} stray=${stray}) — rolled back`);
+      }
+      const deleted = (await client.query(`delete from assist_chats where id <> $1`, [MAIN_CHAT_ID])).rowCount;
+      const final = (await one(`select count(*)::int as n from assist_messages`)).n;
+      if (final !== before) throw new Error(`single-chat migration lost messages (before=${before} final=${final}) — rolled back`);
+      await client.query(
+        `update assist_chats c set
+            created_at = coalesce((select min(created_at) from assist_messages), c.created_at),
+            updated_at = coalesce((select max(created_at) from assist_messages), c.updated_at),
+            scrubbed_at = null
+          where c.id = $1`, [MAIN_CHAT_ID]);
+      return { before, moved, deleted };
+    });
+    if (result.moved || result.deleted) {
+      console.log(`✅ Single-chat migration: ${result.moved} messages moved to "Main", ${result.deleted} chat rows deleted, message count unchanged at ${result.before}`);
     }
     await db.query(`alter table assist_messages alter column chat_id set not null`);
-    console.log('✅ Chats schema ensured (assist_chats + assist_messages.chat_id + assist_feedback.chat_id)');
+    console.log('✅ Chat schema ensured (one conversation: "Main")');
   } catch (e) {
     console.error('Chats schema ensure failed:', e.message);
+  }
+}
+
+// Assist preferences: one row for now, keyed by user_id so the multi-user
+// build only has to start writing real ids. Seeded with the standing rules
+// when empty, so the first Assist call already carries them.
+async function ensurePreferencesSchema() {
+  if (!db.configured) return;
+  try {
+    await db.query(`
+      create table if not exists user_preferences (
+        user_id text primary key default 'default',
+        content text not null default '',
+        updated_at timestamptz not null default now()
+      )`);
+    await db.query(
+      `insert into user_preferences (user_id, content) values ($1, $2) on conflict (user_id) do nothing`,
+      [PREFS_USER, DEFAULT_PREFERENCES]);
+  } catch (e) {
+    console.error('Preferences schema ensure failed:', e.message);
   }
 }
 
@@ -4686,6 +5023,7 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`✨ Models: ${MODEL_REPORT} (reports), ${MODEL_REVIEW} (review, de-identified pipeline) — full routing table above`);
   console.log(`🗄️  Database: ${db.configured ? db.describe() : 'NOT CONFIGURED'}`);
   ensureTelemetrySchema().then(ensureChatSchema);   // chats touch assist_feedback, ensured first
+  ensurePreferencesSchema();
   ensureReportColumns();
   ensureAppSettingsSchema().then(loadAuthOverrides);
   backfillActiveShift();

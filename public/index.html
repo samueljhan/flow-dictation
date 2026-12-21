@@ -222,68 +222,61 @@
         .ghost.danger:hover { background: #5a3535; }
 
         /* ---------- Assist: chat ---------- */
-        /* ---------- Assist: chat sidebar ---------- */
-        .assist-layout { display: flex; flex: 1; min-height: 0; position: relative; }
-        .assist-main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-        .chat-sidebar {
-            width: 260px; flex: 0 0 260px; display: flex; flex-direction: column;
-            background: #1f1f1f; border-right: 1px solid #333333; min-height: 0;
+        /* ---------- Assist: referenced report + conversation controls ---------- */
+        .quick-row { display: flex; align-items: flex-start; gap: 10px; }
+        .quick-row .quick-bar { flex: 1 1 auto; min-width: 0; }
+        .clear-convo {
+            flex: 0 0 auto; background: none; border: none; color: #7a7a7a; font-size: 12px;
+            padding: 7px 2px; cursor: pointer; white-space: nowrap;
         }
-        .assist-layout.collapsed .chat-sidebar { display: none; }
-        .sidebar-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 8px; }
-        .new-chat {
-            flex: 1; background: transparent; border: none; color: #ffffff; font-size: 13px;
-            padding: 8px 10px; border-radius: 10px; cursor: pointer; text-align: left;
+        .clear-convo:hover { color: #dc8a8a; }
+        .ref-row { display: flex; margin-bottom: 8px; }
+        .ref-chip {
+            display: inline-flex; align-items: center; max-width: 100%; background: #2f2f2f;
+            border: 1px solid #4a4a4a; border-radius: 999px; color: #d0d0d0; font-size: 12px;
         }
-        .new-chat:hover { background: #2a2a2a; }
-        .sidebar-toggle {
-            background: transparent; border: 1px solid transparent; color: #909090; font-size: 16px;
-            width: 32px; height: 32px; border-radius: 8px; cursor: pointer; line-height: 1; flex-shrink: 0;
+        .ref-chip.open { border-color: #8a8a8a; }
+        .ref-chip button { background: none; border: none; color: inherit; font: inherit; cursor: pointer; }
+        .ref-chip .ref-main { padding: 5px 4px 5px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .ref-chip .ref-x { padding: 5px 11px 5px 5px; color: #909090; }
+        .ref-chip .ref-x:hover { color: #dc8a8a; }
+        .ref-preview {
+            background: #262626; border: 1px solid #3a3a3a; border-radius: 10px; padding: 10px 12px;
+            margin-bottom: 8px; max-height: 220px; overflow-y: auto; white-space: pre-wrap;
+            font-size: 12.5px; line-height: 1.5; color: #c0c0c0;
+            user-select: text; -webkit-user-select: text;
         }
-        .sidebar-toggle:hover { background: #2f2f2f; color: #e0e0e0; }
-        .chat-search { margin: 0 12px 8px; }
-        .chat-search input { width: 100%; font-size: 13px; padding: 7px 10px; box-sizing: border-box; }
-        .chat-list { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
-        .chat-section { font-size: 11px; font-weight: 700; letter-spacing: 0.6px; color: #707070; padding: 10px 8px 4px; text-transform: uppercase; }
-        .chat-row {
-            display: flex; align-items: center; gap: 6px; padding: 7px 8px; border-radius: 8px; cursor: pointer;
-            color: #c8c8c8; font-size: 13px; position: relative; user-select: none; -webkit-user-select: none;
+        .ref-preview .ref-note { display: block; margin-top: 8px; color: #7a7a7a; font-style: italic; }
+        #refBtn {
+            background: transparent; border: none; color: #a0a0a0; cursor: pointer; padding: 0;
+            width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; margin-left: -8px;
+            display: flex; align-items: center; justify-content: center;
         }
-        .chat-row:hover { background: #2a2a2a; }
-        .chat-row.active { background: #343434; color: #ffffff; }
-        .chat-row .cr-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-        .chat-row .cr-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .chat-row .cr-title .pin { color: #e0a832; font-size: 10px; margin-right: 4px; }
-        .chat-row .cr-time { font-size: 11px; color: #707070; }
-        .chat-row .cr-title input { width: 100%; font-size: 13px; padding: 2px 6px; box-sizing: border-box; }
-        .chat-row .cr-menu-btn {
-            background: transparent; border: none; color: #909090; font-size: 16px; line-height: 1;
-            width: 26px; height: 26px; border-radius: 6px; cursor: pointer; flex-shrink: 0; opacity: 0;
+        #refBtn:hover { background: #4a4a4a; color: #e0e0e0; }
+        #refBtn.on { color: #ffffff; }
+        /* "Referencing R-XXXXXX" under a message sent with a report in context */
+        .msg-ref { display: block; margin-top: 6px; font-size: 11px; color: #8a8a8a; font-style: italic; }
+        /* Reference picker: shifts on the left, that shift's reports on the right */
+        .modal.ref-modal { max-width: 760px; }
+        .ref-picker { display: grid; grid-template-columns: 220px 1fr; gap: 14px; height: min(56vh, 460px); }
+        .ref-shifts, .ref-list { overflow-y: auto; min-height: 0; }
+        .ref-reports { display: flex; flex-direction: column; gap: 8px; min-height: 0; min-width: 0; }
+        .ref-reports input { font-size: 13px; padding: 7px 10px; }
+        .ref-list { flex: 1; }
+        .ref-back { display: none; align-self: flex-start; background: none; border: none; color: #b0b0b0; font-size: 13px; cursor: pointer; padding: 2px 0; }
+        .ref-item {
+            display: block; width: 100%; text-align: left; background: transparent; border: none;
+            border-radius: 8px; padding: 8px 10px; color: #c8c8c8; font-size: 13px; cursor: pointer;
         }
-        .chat-row:hover .cr-menu-btn, .chat-row.active .cr-menu-btn, .chat-row.menu-open .cr-menu-btn { opacity: 1; }
-        @media (hover: none) { .chat-row .cr-menu-btn { opacity: 1; } }
-        .cr-menu-btn:hover { background: #3a3a3a; color: #e0e0e0; }
-        .chat-menu {
-            position: fixed; z-index: 60; background: #2a2a2a; border: 1px solid #454545; border-radius: 10px;
-            min-width: 170px; padding: 4px; box-shadow: 0 8px 24px rgba(0,0,0,0.45); display: none;
-        }
-        .chat-menu.open { display: block; }
-        .chat-menu button {
-            display: block; width: 100%; text-align: left; background: transparent; border: none; color: #d0d0d0;
-            font-size: 13px; padding: 8px 10px; border-radius: 7px; cursor: pointer;
-        }
-        .chat-menu button:hover { background: #3a3a3a; }
-        .chat-menu button.danger { color: #dc7a7a; }
-        .chat-empty { padding: 20px 10px; font-size: 12px; color: #707070; text-align: center; }
-        /* Top bar: on desktop only the expand chevron when the sidebar is
-           hidden; on mobile always, with the hamburger and the chat title */
-        .assist-topbar {
-            display: none; align-items: center; gap: 8px; padding: 8px 12px; color: #a0a0a0; font-size: 13px;
-            border-bottom: 1px solid #2a2a2a; background: #1a1a1a; flex-shrink: 0;
-        }
-        .assist-topbar .tb-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .assist-layout.collapsed .assist-topbar { display: flex; }
-        .sidebar-backdrop { display: none; }
+        .ref-item:hover { background: #343434; }
+        .ref-item.active { background: #3d3d3d; color: #ffffff; }
+        .ref-item .ri-sub { display: block; font-size: 11px; color: #808080; margin-top: 2px; }
+        .ref-item .ri-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #a8a8a8; }
+        .ref-item .ri-tag { font-size: 10px; border: 1px solid #555; border-radius: 999px; padding: 1px 7px; margin-left: 6px; color: #a0a0a0; }
+        .ref-item .ri-tag.final { color: #28a745; border-color: rgba(40, 167, 69, 0.5); }
+        .ref-item .ri-tag.active { color: #e0a832; border-color: rgba(224, 168, 50, 0.5); }
+        .ref-empty { padding: 18px 10px; font-size: 12px; color: #707070; text-align: center; }
+        .prefs-text { width: 100%; box-sizing: border-box; min-height: 170px; resize: vertical; font-size: 13px; }
 
         /* Chat is the one place a max-width helps readability — the page itself
            is still full-width, the column is just centered within it. */
@@ -656,6 +649,7 @@
         .edit-cat.addition { background: rgba(40, 167, 69, 0.18); color: #28a745; }
         .edit-cat.section { background: rgba(111, 159, 216, 0.18); color: #6f9fd8; }
         /* Deterministic server-side temporal/COMPARISON consistency cards */
+        .edit-cat.assist { background: rgba(111, 159, 216, 0.18); color: #6f9fd8; }
         .edit-cat.inconsistency { background: rgba(224, 168, 50, 0.18); color: #e0a832; }
         .edit-cat-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
         .edit-target { font-size: 11px; color: #909090; }
@@ -897,18 +891,12 @@
             .tab { padding: 0 10px; }
             .chat-container { padding: 16px 14px; }
             .input-container { padding: 12px 14px 16px; }
-            /* Sidebar becomes a slide-over drawer; the chat stays full-width */
-            .assist-topbar { display: flex; }
-            .assist-layout.collapsed .chat-sidebar { display: flex; }
-            .chat-sidebar {
-                position: fixed; top: 0; bottom: 0; left: 0; width: 280px; max-width: 85vw; z-index: 55;
-                transform: translateX(-100%); transition: transform 0.2s ease-out;
-                padding-top: env(safe-area-inset-top, 0px); box-shadow: 0 0 30px rgba(0,0,0,0.5);
-            }
-            .assist-layout.drawer-open .chat-sidebar { transform: none; }
-            .sidebar-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 54; }
-            .assist-layout.drawer-open .sidebar-backdrop { display: block; }
-            #sidebarCollapse { display: none; }
+            /* Reference picker: one pane at a time */
+            .ref-picker { grid-template-columns: 1fr; }
+            .ref-picker.step-reports .ref-shifts { display: none; }
+            .ref-picker:not(.step-reports) .ref-reports { display: none; }
+            .ref-back { display: block; }
+            .clear-convo .cc-long { display: none; }
             .welcome-message { padding: 20px 10px; }
             .example-prompts { grid-template-columns: 1fr; gap: 8px; margin-top: 15px; }
             .example-prompt { height: 60px; padding: 10px; }
@@ -1002,27 +990,6 @@
 
         <!-- ================= PAGE 1: ASSIST ================= -->
         <section id="page-assist" class="page active">
-          <div class="assist-layout" id="assistLayout">
-            <aside class="chat-sidebar" id="chatSidebar" aria-label="Chats">
-                <div class="sidebar-head">
-                    <button type="button" class="new-chat" id="newChatBtn">+ New Chat</button>
-                    <button type="button" class="sidebar-toggle" id="sidebarCollapse" title="Hide sidebar" aria-label="Hide sidebar">‹</button>
-                </div>
-                <div class="chat-search"><input id="chatSearch" type="search" autocomplete="off" placeholder="Search chats…"></div>
-                <div class="chat-list" id="chatList"></div>
-            </aside>
-            <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-            <div class="chat-menu" id="chatMenu" role="menu">
-                <button type="button" data-act="rename">Rename</button>
-                <button type="button" data-act="pin">Pin</button>
-                <button type="button" data-act="scrub">Scrub identifiers</button>
-                <button type="button" data-act="delete" class="danger">Delete</button>
-            </div>
-            <div class="assist-main">
-            <div class="assist-topbar">
-                <button type="button" class="sidebar-toggle" id="sidebarOpen" title="Show chats" aria-label="Show chats">☰</button>
-                <span class="tb-title" id="chatTitleBar"></span>
-            </div>
             <div class="chat-container">
               <div class="chat-inner" id="chatContainer">
                 <div class="welcome-message">
@@ -1096,7 +1063,18 @@
             </div>
             <div class="input-container">
               <div class="input-inner">
-                <div class="quick-bar" id="quickBar"></div>
+                <div class="quick-row">
+                    <div class="quick-bar" id="quickBar"></div>
+                    <button type="button" class="clear-convo" id="clearConvoBtn" title="Delete every message in this conversation">Clear<span class="cc-long"> conversation</span></button>
+                </div>
+                <!-- Referenced report: chip + inline preview, shown while one is attached -->
+                <div class="ref-row" id="refRow" hidden>
+                    <span class="ref-chip" id="refChip">
+                        <button type="button" class="ref-main" id="refChipMain" title="Show what is sent as context"></button>
+                        <button type="button" class="ref-x" id="refDetach" title="Detach" aria-label="Detach referenced report">✕</button>
+                    </span>
+                </div>
+                <div class="ref-preview" id="refPreview" hidden></div>
                 <div class="prelim-bar" id="prelimBar" hidden>
                     <label for="prelimStudyType">Study type</label>
                     <div class="combobox">
@@ -1105,6 +1083,9 @@
                     </div>
                 </div>
                 <div class="input-wrapper">
+                    <button type="button" id="refBtn" title="Reference scan — attach one of your reports as context" aria-label="Reference scan">
+                        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                    </button>
                     <textarea id="userInput" placeholder="Ask a question, or paste text to work on…" rows="1"></textarea>
                     <button id="sendBtn" title="Send message">
                         <svg viewBox="0 0 24 24">
@@ -1114,8 +1095,6 @@
                 </div>
               </div>
             </div>
-            </div><!-- /assist-main -->
-          </div><!-- /assist-layout -->
         </section>
 
         <!-- ================= PAGE 2: DRAFT ================= -->
@@ -1366,6 +1345,15 @@
                         </div>
                     </div>
                     <div class="account-card">
+                        <h3>Assist preferences</h3>
+                        <p class="hint">Standing instructions applied to every Assist response. Keep them general — no patient details; anything that looks like an identifier is refused.</p>
+                        <textarea id="prefsText" class="prefs-text" spellcheck="true" placeholder="One instruction per line…"></textarea>
+                        <div class="account-row" style="margin-top:10px">
+                            <button class="primary" id="prefsSaveBtn">Save</button>
+                            <span class="status" id="prefsStatus"></span>
+                        </div>
+                    </div>
+                    <div class="account-card">
                         <h3>Models by task</h3>
                         <p class="hint">View only — models are set by server configuration.</p>
                         <div class="table-scroll"><table class="settings-table" id="modelsTable"></table></div>
@@ -1444,6 +1432,25 @@
             <div class="modal-buttons">
                 <button class="ghost" id="changesRevert" style="display:none">Revert to previous version</button>
                 <button class="ghost" id="changesClose">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Reference scan: shift → report picker -->
+    <div class="modal-overlay" id="refModal">
+        <div class="modal ref-modal">
+            <h3>Reference a scan</h3>
+            <p>Pick a shift, then the report. Only its study type, findings and impression are used as context.</p>
+            <div class="ref-picker" id="refPicker">
+                <div class="ref-shifts" id="refShifts"></div>
+                <div class="ref-reports">
+                    <button type="button" class="ref-back" id="refBack">‹ Shifts</button>
+                    <input id="refSearch" type="search" autocomplete="off" placeholder="Filter by study type or label…">
+                    <div class="ref-list" id="refReports"></div>
+                </div>
+            </div>
+            <div class="modal-buttons">
+                <button class="ghost" id="refCancel">Cancel</button>
             </div>
         </div>
     </div>
@@ -1692,8 +1699,35 @@
             } catch (e) {
                 showToast('Could not load settings: ' + e.message, 4000);
             }
+            loadPreferences();
             loadUsage();
         }
+
+        // ---- Settings: Assist preferences ----
+        const prefsText = document.getElementById('prefsText');
+        let prefsSaved = null;      // last value known to be on the server
+        async function loadPreferences() {
+            // Never clobber unsaved typing when the page is revisited
+            if (prefsSaved !== null && prefsText.value !== prefsSaved) return;
+            try {
+                const d = await api('/api/preferences');
+                prefsSaved = d.content || '';
+                prefsText.value = prefsSaved;
+                if (d.max_chars) prefsText.maxLength = d.max_chars;
+                setAccountStatus('prefsStatus', '');
+            } catch (e) {
+                setAccountStatus('prefsStatus', 'Could not load preferences: ' + e.message, true);
+            }
+        }
+        document.getElementById('prefsSaveBtn').addEventListener('click', async () => {
+            setAccountStatus('prefsStatus', 'Saving…');
+            try {
+                const d = await api('/api/preferences', { method: 'PUT', body: { content: prefsText.value } });
+                prefsSaved = d.content || '';
+                prefsText.value = prefsSaved;
+                setAccountStatus('prefsStatus', 'Saved — applies from the next Assist message.');
+            } catch (e) { setAccountStatus('prefsStatus', e.message, true); }
+        });
 
         // Fetch the usage window and re-render everything the range scopes:
         // cards, chart, tables, assist counts — one response, so they agree.
@@ -1897,13 +1931,9 @@
         const sendBtn = document.getElementById('sendBtn');
 
         let pendingAction = null;       // armed quick action
-        // Conversations: every exchange posts into activeChat. A chat with
-        // id null is a new, not-yet-persisted chat (it gets its row — and its
-        // auto title — with the first saved exchange). Follow-up history is
-        // read server-side from the active chat, so nothing is sent from here.
-        let chats = [];
-        let activeChat = null;
-        const chatMessages = new Map();   // chat id -> [{role, content, action_type}] (also feeds search)
+        // One conversation. Follow-up history is read server-side from the
+        // stored messages, so nothing is sent from here.
+        let attachedRef = null;         // referenced report: {id, study_type, findings, impression, …} or null
 
         const ACTION_HINTS = {
             impression: 'Paste the report body — I’ll generate an Impression: the findings that change management, one per line.',
@@ -2015,8 +2045,8 @@
             userInput.focus();
         }
 
-        // Welcome-grid quick options (delegated: the welcome block is re-added
-        // for every new chat)
+        // Welcome-grid quick options (delegated: the welcome block comes back
+        // when the conversation is cleared)
         chatContainer.addEventListener('click', (e) => {
             const card = e.target.closest('.example-prompt');
             if (card && card.dataset.action) armAction(card.dataset.action);
@@ -2067,17 +2097,15 @@
             disarmAction();
             const loading = addLoadingMessage('Generating report…');
             try {
-                const chatRef = activeChat;
                 const data = await api('/api/assist', { method: 'POST', body: {
                     action: 'generate', message: notes,
-                    template: template || null, prior: prior || null, chat_id: chatRef.id
+                    template: template || null, prior: prior || null
                 } });
                 loading.remove();
                 const plainText = data.text;
                 addAssistantResponse({ html: escapeHtml(data.text), plainText, actionType: 'generate', userText: notes,
-                    model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, chatRef });
-                persistExchange(chatRef, { userText: summary, assistantText: plainText, actionType: 'generate',
-                    title: autoTitle('generate', notes, data) });
+                    model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id });
+                persistExchange({ userText: summary, assistantText: plainText, actionType: 'generate' });
                 // Notes and prior are per-study; the template often serves the
                 // next study of the same type, so it survives.
                 document.getElementById('genNotes').value = '';
@@ -2145,13 +2173,26 @@
             scrollChat();
         }
 
-        function addUserMessage(text) {
+        // refId: the report that was in context for this exchange — shown as a
+        // muted marker, live and when the history is read back later
+        function addUserMessage(text, refId) {
             clearWelcome();
             const div = document.createElement('div');
             div.className = 'message user';
             div.innerHTML = '<div class="message-content">' + escapeHtml(text) + '</div>';
             chatContainer.appendChild(div);
+            if (refId) markReferenced(div, refId);
             scrollChat();
+            return div;
+        }
+
+        function markReferenced(userDiv, refId) {
+            const content = userDiv.querySelector('.message-content');
+            if (!content || content.querySelector('.msg-ref')) return;
+            const m = document.createElement('span');
+            m.className = 'msg-ref';
+            m.textContent = 'Referencing ' + refId;
+            content.appendChild(m);
         }
 
         function addLoadingMessage(note) {
@@ -2168,7 +2209,9 @@
         // Render an assistant response. plainText is EXACTLY what Copy places on the clipboard.
         // model/latencyMs/apiCallId ride along so a feedback submission carries
         // the telemetry and links to the call's api_calls ledger row.
-        function addAssistantResponse({ html, plainText, actionType, userText, model, latencyMs, apiCallId, copyText, chatRef }) {
+        // applyDraft {reportId, text}: the answer revises the referenced report —
+        // offer to stage it on the Draft page as edit cards.
+        function addAssistantResponse({ html, plainText, actionType, userText, model, latencyMs, apiCallId, copyText, applyDraft }) {
             const div = document.createElement('div');
             div.className = 'message assistant';
             const content = document.createElement('div');
@@ -2190,6 +2233,23 @@
                     navigator.clipboard.writeText(copyText)
                         .then(() => showToast('Report copied', 1100))
                         .catch(() => showToast('Copy blocked — select the report text instead', 2000));
+                });
+                row.appendChild(btn);
+                content.appendChild(row);
+            }
+
+            if (applyDraft) {
+                const row = document.createElement('div');
+                row.className = 'prelim-copy-row';
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'prelim-copy';
+                btn.textContent = 'Apply to draft';
+                btn.title = 'Open ' + applyDraft.reportId + ' on Draft with these changes staged as accept/reject edit cards';
+                btn.addEventListener('click', async () => {
+                    btn.disabled = true;
+                    try { await applyToDraft(applyDraft.reportId, applyDraft.text); }
+                    finally { btn.disabled = false; }
                 });
                 row.appendChild(btn);
                 content.appendChild(row);
@@ -2239,11 +2299,7 @@
                         comment,
                         model: model || null,
                         latency_ms: (typeof latencyMs === 'number') ? latencyMs : null,
-                        api_call_id: apiCallId || null,
-                        // The chat this answer was posted into (its id lands
-                        // when the first exchange persists), not whichever
-                        // chat is open when the thumb is clicked
-                        chat_id: (chatRef && chatRef.id) || (activeChat && activeChat.id) || null
+                        api_call_id: apiCallId || null
                     }});
                     finishFeedback('Feedback recorded — thanks.');
                 } catch (e) {
@@ -2273,8 +2329,14 @@
         }
 
         async function sendMessage() {
-            const message = userInput.value.trim();
-            if (!message) return;
+            const typed = userInput.value.trim();
+            // With a report attached, Ddx and Generate Impression work from its
+            // findings — typed text is optional extra context there
+            const fromRef = !!attachedRef && (pendingAction === 'ddx' ||
+                (pendingAction === 'impression' && !!attachedRef.findings));
+            if (!typed && !fromRef) return;
+            const message = typed;
+            const shown = typed || (ACTION_LABELS[pendingAction] + ' — ' + refLabel(attachedRef));
 
             // Typing a free-text message while the Generate Report form is open
             // dismisses the form (confirm when it holds content) and sends the
@@ -2298,12 +2360,11 @@
             const searches = includeRefs ||
                 (actionType === 'ddx' && /\b(links?|references?|sources?|citations?|radiopaedia|statdx)\b/i.test(message));
 
-            addUserMessage(message);
+            const userDiv = addUserMessage(shown);
             userInput.value = '';
             userInput.style.height = 'auto';
 
-            const chatRef = activeChat;
-            const body = { action: actionType, message, references: includeRefs, template, chat_id: chatRef.id };
+            const body = { action: actionType, message, references: includeRefs, template };
             // Blank study type → the server detects it from the notes
             if (actionType === 'prelim') body.study_type = prelimStudyType.value.trim() || null;
             // Answers arrive whole. Text appearing a word at a time pulls the eye
@@ -2316,6 +2377,11 @@
             try {
                 const data = await api('/api/assist', { method: 'POST', body });
                 loading.remove();
+                // The server says which report (if any) was in context
+                const refId = data.referenced_report_id || null;
+                if (refId) markReferenced(userDiv, refId);
+                const applyDraft = (refId && data.apply_to_draft && typeof data.text === 'string')
+                    ? { reportId: refId, text: data.text } : null;
 
                 let plainText;
                 if (data.type === 'describe') {
@@ -2324,7 +2390,7 @@
                         '<span class="section-label">FINDINGS</span>' + escapeHtml(data.findings) +
                         '\n\n<span class="section-label">IMPRESSION</span>' + escapeHtml(data.impression);
                     addAssistantResponse({ html, plainText, actionType, userText: message,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, chatRef });
+                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft });
                 } else if (data.type === 'prelim') {
                     // The report block renders as the answer; omitted
                     // incidentals and confirm prompts sit beneath in a muted
@@ -2338,13 +2404,13 @@
                         html += '<div class="prelim-note">' + notes.map(escapeHtml).join('\n') + '</div>';
                     }
                     addAssistantResponse({ html, plainText, actionType, userText: message, copyText: data.text,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, chatRef });
+                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft });
                 } else if (actionType === 'proofread') {
                     plainText = data.text;
                     addAssistantResponse({
                         html: proofreadHtml(message, data.text),
                         plainText, actionType, userText: message,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, chatRef
+                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft
                     });
                 } else if (!actionType || actionType === 'radqa' || actionType === 'ddx') {
                     // Free text, Quick Rad Question, and Ddx share this render:
@@ -2374,15 +2440,15 @@
                         html += '\n\n<span style="color:#e0a832; font-size:12px">(Answer was cut off at the length limit — ask a follow-up to continue.)</span>';
                     }
                     addAssistantResponse({ html, plainText, actionType, userText: message,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, chatRef });
+                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft });
                 } else {
                     plainText = data.text;
                     addAssistantResponse({ html: escapeHtml(data.text), plainText, actionType, userText: message,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, chatRef });
+                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft });
                 }
 
-                persistExchange(chatRef, { userText: message, assistantText: plainText,
-                    actionType: actionType || 'freeform', title: autoTitle(actionType, message, data) });
+                persistExchange({ userText: shown, assistantText: plainText,
+                    actionType: actionType || 'freeform', refId });
             } catch (e) {
                 loading.querySelector('.message-content').innerHTML =
                     '<span style="color:#dc7a7a">⚠️ ' + escapeHtml(e.message) + '</span>';
@@ -2402,232 +2468,7 @@
             chatContainer.appendChild(div);
         }
 
-        // ==================== Chats: sidebar + persistence ====================
-
-        const assistLayout = document.getElementById('assistLayout');
-        const chatListEl = document.getElementById('chatList');
-        const chatSearch = document.getElementById('chatSearch');
-        const chatMenu = document.getElementById('chatMenu');
-        const chatTitleBar = document.getElementById('chatTitleBar');
-        const SIDEBAR_KEY = 'assistSidebarCollapsed';
-        let menuChat = null;              // chat the … menu is open for
-
-        // Collapsed state is a per-device preference → localStorage
-        function setSidebarCollapsed(on) {
-            assistLayout.classList.toggle('collapsed', on);
-            try { localStorage.setItem(SIDEBAR_KEY, on ? '1' : '0'); } catch (e) { /* storage blocked */ }
-        }
-        try { if (localStorage.getItem(SIDEBAR_KEY) === '1') assistLayout.classList.add('collapsed'); } catch (e) { /* storage blocked */ }
-        document.getElementById('sidebarCollapse').addEventListener('click', () => setSidebarCollapsed(true));
-        // On mobile the same button opens the drawer; on desktop it re-expands
-        const isMobile = () => window.matchMedia('(max-width: 768px)').matches;
-        document.getElementById('sidebarOpen').addEventListener('click', () => {
-            if (isMobile()) assistLayout.classList.add('drawer-open');
-            else setSidebarCollapsed(false);
-        });
-        const closeDrawer = () => assistLayout.classList.remove('drawer-open');
-        document.getElementById('sidebarBackdrop').addEventListener('click', closeDrawer);
-
-        function relTime(ts) {
-            const d = new Date(ts), now = Date.now();
-            const s = Math.max(0, (now - d.getTime()) / 1000);
-            if (s < 60) return 'just now';
-            if (s < 3600) return Math.floor(s / 60) + 'm ago';
-            if (s < 86400) return Math.floor(s / 3600) + 'h ago';
-            if (s < 7 * 86400) return Math.floor(s / 86400) + 'd ago';
-            return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) +
-                (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : '');
-        }
-
-        // Auto title for a chat's first exchange: quick action label + study
-        // type (or the opening words) · otherwise the first ~6 words. Set
-        // once, at creation — a rename is never overwritten.
-        function autoTitle(actionType, message, data) {
-            const words = (n, s) => String(s || '').trim().split(/\s+/).filter(Boolean).slice(0, n).join(' ');
-            if (actionType && ACTION_LABELS[actionType]) {
-                const detail = (data && data.study_type) || words(4, message);
-                return ACTION_LABELS[actionType] + (detail ? ' · ' + detail : '');
-            }
-            const t = words(6, message);
-            return t.length > 60 ? t.slice(0, 57) + '…' : t;
-        }
-
-        function chatMatches(c, q) {
-            if (!q) return true;
-            if ((c.title || '').toLowerCase().includes(q)) return true;
-            const msgs = chatMessages.get(c.id) || [];
-            return msgs.some(m => (m.content || '').toLowerCase().includes(q));
-        }
-
-        function renderChatList() {
-            const q = chatSearch.value.trim().toLowerCase();
-            const visible = chats.filter(c => chatMatches(c, q));
-            const pinned = visible.filter(c => c.pinned);
-            const recent = visible.filter(c => !c.pinned);
-            const byActivity = (a, b) => new Date(b.updated_at) - new Date(a.updated_at);
-            pinned.sort(byActivity); recent.sort(byActivity);
-            chatListEl.innerHTML = '';
-            const section = (label, list) => {
-                if (!list.length) return;
-                const h = document.createElement('div');
-                h.className = 'chat-section';
-                h.textContent = label;
-                chatListEl.appendChild(h);
-                list.forEach(c => chatListEl.appendChild(chatRow(c)));
-            };
-            // A new, unsaved chat shows at the top of Recent until its first exchange
-            if (activeChat && !activeChat.id && !q) recent.unshift(activeChat);
-            section('Pinned', pinned);
-            section('Recent', recent);
-            if (!visible.length && !(activeChat && !activeChat.id)) {
-                const e = document.createElement('div');
-                e.className = 'chat-empty';
-                e.textContent = q ? 'No chats match.' : 'No chats yet.';
-                chatListEl.appendChild(e);
-            }
-        }
-
-        function chatRow(c) {
-            const row = document.createElement('div');
-            row.className = 'chat-row' + (c === activeChat || (c.id && activeChat && c.id === activeChat.id) ? ' active' : '');
-            row.dataset.id = c.id || '';
-            const main = document.createElement('div');
-            main.className = 'cr-main';
-            const title = document.createElement('div');
-            title.className = 'cr-title';
-            title.innerHTML = (c.pinned ? '<span class="pin">★</span>' : '') + escapeHtml(c.title || 'New chat');
-            const time = document.createElement('div');
-            time.className = 'cr-time';
-            time.textContent = c.id ? relTime(c.updated_at) : 'unsaved';
-            main.appendChild(title); main.appendChild(time);
-            row.appendChild(main);
-            if (c.id) {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'cr-menu-btn';
-                btn.title = 'Chat options';
-                btn.textContent = '…';
-                btn.addEventListener('click', (e) => { e.stopPropagation(); openChatMenu(c, btn); });
-                row.appendChild(btn);
-                // Long-press opens the same menu on touch
-                let pressTimer = null;
-                row.addEventListener('touchstart', () => {
-                    pressTimer = setTimeout(() => { pressTimer = null; openChatMenu(c, btn); }, 500);
-                }, { passive: true });
-                const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
-                row.addEventListener('touchend', cancelPress);
-                row.addEventListener('touchmove', cancelPress, { passive: true });
-            }
-            row.addEventListener('click', () => { if (!row.querySelector('input')) openChat(c); });
-            return row;
-        }
-
-        function openChatMenu(c, anchor) {
-            menuChat = c;
-            chatMenu.querySelector('[data-act="pin"]').textContent = c.pinned ? 'Unpin' : 'Pin';
-            chatMenu.querySelector('[data-act="scrub"]').textContent = c.scrubbed_at ? 'Scrub identifiers (done)' : 'Scrub identifiers';
-            chatMenu.classList.add('open');
-            document.querySelectorAll('.chat-row.menu-open').forEach(r => r.classList.remove('menu-open'));
-            anchor.closest('.chat-row').classList.add('menu-open');
-            const r = anchor.getBoundingClientRect();
-            const mw = chatMenu.offsetWidth || 170, mh = chatMenu.offsetHeight || 160;
-            chatMenu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - mw - 8)) + 'px';
-            chatMenu.style.top = (r.bottom + mh + 8 > window.innerHeight ? r.top - mh - 4 : r.bottom + 4) + 'px';
-        }
-        function closeChatMenu() {
-            chatMenu.classList.remove('open');
-            document.querySelectorAll('.chat-row.menu-open').forEach(r => r.classList.remove('menu-open'));
-            menuChat = null;
-        }
-        document.addEventListener('click', (e) => { if (!chatMenu.contains(e.target)) closeChatMenu(); });
-        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeChatMenu(); closeDrawer(); } });
-
-        chatMenu.addEventListener('click', async (e) => {
-            const btn = e.target.closest('button[data-act]');
-            if (!btn || !menuChat) return;
-            const c = menuChat;
-            closeChatMenu();
-            try {
-                if (btn.dataset.act === 'rename') return startRename(c);
-                if (btn.dataset.act === 'pin') {
-                    const data = await api('/api/chats/' + c.id, { method: 'PATCH', body: { pinned: !c.pinned } });
-                    upsertChat(data.chat);
-                } else if (btn.dataset.act === 'scrub') {
-                    if (!confirm('Scrub identifiers in “' + (c.title || 'this chat') + '”?\n\n' +
-                        'Names, dates, MRNs and other identifiers in every message are replaced permanently. This cannot be undone.')) return;
-                    showToast('Scrubbing…', 4000);
-                    const data = await api('/api/chats/' + c.id + '/scrub', { method: 'POST' });
-                    upsertChat(data.chat);
-                    chatMessages.delete(c.id);
-                    if (activeChat && activeChat.id === c.id) await openChat(data.chat, { force: true });
-                    const n = Object.values(data.counts || {}).reduce((a, b) => a + b, 0) + (data.model_applied || 0);
-                    showToast(data.model_ok
-                        ? 'Scrubbed ' + data.messages + ' message' + (data.messages === 1 ? '' : 's') + ' — ' + n + ' identifier' + (n === 1 ? '' : 's') + ' replaced'
-                        : 'Pattern scrub applied; the model pass failed — try again later', 4000);
-                } else if (btn.dataset.act === 'delete') {
-                    if (!confirm('Delete “' + (c.title || 'this chat') + '” and all its messages?\n\nThis cannot be undone.')) return;
-                    await api('/api/chats/' + c.id, { method: 'DELETE' });
-                    chats = chats.filter(x => x.id !== c.id);
-                    chatMessages.delete(c.id);
-                    if (activeChat && activeChat.id === c.id) {
-                        const next = chats.slice().sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at))[0];
-                        if (next) await openChat(next); else newChat();
-                    } else {
-                        renderChatList();
-                    }
-                }
-            } catch (err) {
-                showToast(err.message, 4000);
-            }
-        });
-
-        function startRename(c) {
-            const row = chatListEl.querySelector('.chat-row[data-id="' + c.id + '"]');
-            if (!row) return;
-            const titleEl = row.querySelector('.cr-title');
-            const input = document.createElement('input');
-            input.value = c.title || '';
-            input.maxLength = 120;
-            titleEl.innerHTML = '';
-            titleEl.appendChild(input);
-            input.focus(); input.select();
-            let done = false;
-            const finish = async (save) => {
-                if (done) return;
-                done = true;
-                const t = input.value.trim();
-                if (save && t && t !== c.title) {
-                    try {
-                        const data = await api('/api/chats/' + c.id, { method: 'PATCH', body: { title: t } });
-                        upsertChat(data.chat);
-                        return;
-                    } catch (err) { showToast(err.message, 4000); }
-                }
-                renderChatList();
-            };
-            input.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-                else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
-                e.stopPropagation();
-            });
-            input.addEventListener('blur', () => finish(true));
-            input.addEventListener('click', (e) => e.stopPropagation());
-        }
-
-        // Replace or insert a chat row from a server response; keeps the
-        // active chat object identity (so in-flight answers still point at it)
-        function upsertChat(fresh) {
-            if (!fresh) return;
-            const i = chats.findIndex(x => x.id === fresh.id);
-            if (i === -1) chats.unshift(fresh); else Object.assign(chats[i], fresh);
-            if (activeChat && activeChat.id === fresh.id && activeChat !== chats[i === -1 ? 0 : i]) Object.assign(activeChat, fresh);
-            if (activeChat && activeChat.id === fresh.id) chatTitleBar.textContent = activeChat.title || '';
-            renderChatList();
-        }
-
-        function clearTranscript() {
-            [...chatContainer.children].forEach(el => { if (el.id !== 'genCard') el.remove(); });
-        }
+        // ==================== Conversation: persistence ====================
 
         function showWelcome() {
             if (!chatContainer.querySelector('.welcome-message')) {
@@ -2635,94 +2476,276 @@
             }
         }
 
-        // Open a chat: its messages render (cached after the first load);
-        // a new chat shows the welcome grid.
-        async function openChat(c, { force } = {}) {
-            if (!force && activeChat === c && chatContainer.querySelector('.message:not(#genCard)')) { closeDrawer(); return; }
-            activeChat = c;
-            chatTitleBar.textContent = c.title || 'New chat';
-            closeDrawer();
-            clearTranscript();
-            if (pendingAction === 'generate') disarmAction();
-            if (!c.id) { showWelcome(); renderChatList(); userInput.focus(); return; }
-            let msgs = chatMessages.get(c.id);
-            if (!msgs) {
-                const loading = addLoadingMessage('Loading chat…');
-                try {
-                    const data = await api('/api/assist/messages?chat_id=' + encodeURIComponent(c.id) + '&limit=300');
-                    msgs = data.messages || [];
-                    chatMessages.set(c.id, msgs);
-                } catch (e) {
-                    loading.querySelector('.message-content').innerHTML =
-                        '<span style="color:#dc7a7a">⚠️ ' + escapeHtml(e.message) + '</span>';
-                    renderChatList();
-                    return;
-                }
-                if (activeChat !== c) return;   // switched again while loading
-                loading.remove();
-            }
-            if (!msgs.length) showWelcome();
-            for (const m of msgs) {
-                if (m.role === 'user') addUserMessage(m.content);
-                else addStoredAssistantMessage(m.content);
-            }
-            renderChatList();
-            scrollChat();
-        }
-
-        function newChat() {
-            // Reuse an existing unsaved chat rather than stacking blank ones
-            const existing = (activeChat && !activeChat.id) ? activeChat : null;
-            openChat(existing || { id: null, title: 'New chat', pinned: false, updated_at: new Date().toISOString() }, { force: true });
-            userInput.focus();
-        }
-        document.getElementById('newChatBtn').addEventListener('click', newChat);
-        chatSearch.addEventListener('input', renderChatList);
-
-        // Save an exchange into its chat. For an unsaved chat the server creates
-        // the row in the same transaction and returns it (id, auto title), and
-        // the same activeChat object picks the id up — nothing in flight is
-        // lost. Fire-and-forget: a save failure never blocks the conversation.
-        function persistExchange(chatRef, { userText, assistantText, actionType, title }) {
-            const cached = chatRef.id ? chatMessages.get(chatRef.id) : null;
-            if (cached) cached.push({ role: 'user', content: userText, action_type: actionType },
-                                    { role: 'assistant', content: assistantText, action_type: actionType });
+        // Save an exchange server-side so the conversation survives sessions
+        // and devices. Fire-and-forget: a save failure never blocks the chat.
+        function persistExchange({ userText, assistantText, actionType, refId }) {
             api('/api/assist/messages', { method: 'POST', body: {
-                chat_id: chatRef.id,
-                title: chatRef.id ? undefined : title,
                 user_text: userText,
                 assistant_text: assistantText,
-                action_type: actionType
-            }}).then(data => {
-                if (!data.chat) return;
-                if (!chatRef.id) {
-                    Object.assign(chatRef, data.chat);
-                    if (!chats.includes(chatRef)) chats.unshift(chatRef);
-                    chatMessages.set(chatRef.id, [
-                        { role: 'user', content: userText, action_type: actionType },
-                        { role: 'assistant', content: assistantText, action_type: actionType }]);
-                } else {
-                    Object.assign(chatRef, data.chat);
-                    if (!chats.includes(chatRef)) chats.unshift(chatRef);
-                }
-                if (activeChat === chatRef) chatTitleBar.textContent = chatRef.title || '';
-                renderChatList();
-            }).catch(e => { console.error('History save failed:', e); showToast('Chat could not be saved: ' + e.message, 4000); });
+                action_type: actionType,
+                referenced_report_id: refId || null
+            }}).catch(e => { console.error('History save failed:', e); showToast('Message could not be saved: ' + e.message, 4000); });
         }
 
-        // Opening Assist: the most recently active chat, or a fresh one.
-        async function initChats() {
+        // Load the conversation on page open (newest 300 messages; older ones
+        // stay in the database untouched).
+        async function loadConversation() {
+            let msgs = [];
             try {
-                const data = await api('/api/chats');
-                chats = data.chats || [];
+                const data = await api('/api/assist/messages?limit=300');
+                msgs = data.messages || [];
             } catch (e) {
-                console.error('Chats load failed:', e);
-                chats = [];
+                console.error('Chat history load failed:', e);
+                return;
             }
-            const latest = chats.slice().sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at))[0];
-            if (latest) await openChat(latest, { force: true }); else newChat();
+            if (!msgs.length) return;
+            clearWelcome();
+            for (const m of msgs) {
+                if (m.role === 'user') addUserMessage(m.content, m.referenced_report_id);
+                else addStoredAssistantMessage(m.content);
+            }
+            // The Generate Report card, if open, stays last in the flow
+            syncGeneratePanel();
+            scrollChat();
         }
-        initChats();
+        loadConversation();
+
+        // "Clear conversation" — the replacement for starting a new chat when
+        // the context has gone stale. Deletes the messages for good.
+        document.getElementById('clearConvoBtn').addEventListener('click', async () => {
+            if (!chatContainer.querySelector('.message.user, .message.assistant:not(.hint):not(#genCard)')) {
+                showToast('The conversation is already empty.');
+                return;
+            }
+            if (!confirm('Clear this conversation?\n\nEvery message is deleted permanently, on all devices. ' +
+                'Your reports, preferences and any attached report are not affected.')) return;
+            try {
+                await api('/api/assist/messages', { method: 'DELETE' });
+                [...chatContainer.children].forEach(el => { if (el.id !== 'genCard') el.remove(); });
+                if (pendingAction === 'generate') syncGeneratePanel(); else showWelcome();
+                showToast('Conversation cleared');
+            } catch (e) {
+                showToast('Could not clear the conversation: ' + e.message, 4000);
+            }
+        });
+
+        // ==================== Referenced report ====================
+        // One report can be attached to the conversation. The attachment is
+        // server state (it survives reloads and follows the login); the server
+        // reads it for every request — this side only picks, shows and detaches.
+
+        const refRow = document.getElementById('refRow');
+        const refChip = document.getElementById('refChip');
+        const refPreview = document.getElementById('refPreview');
+        const refBtn = document.getElementById('refBtn');
+
+        function refLabel(r) {
+            return r ? (r.study_type || 'Report') + ' · ' + r.id : '';
+        }
+
+        function renderRef() {
+            refRow.hidden = !attachedRef;
+            refBtn.classList.toggle('on', !!attachedRef);
+            if (!attachedRef) {
+                refPreview.hidden = true;
+                refChip.classList.remove('open');
+                return;
+            }
+            document.getElementById('refChipMain').textContent = refLabel(attachedRef);
+            if (!refPreview.hidden) renderRefPreview();
+        }
+
+        function renderRefPreview() {
+            const r = attachedRef;
+            refPreview.innerHTML =
+                '<span class="section-label">FINDINGS</span>' + escapeHtml(r.findings || '(none)') +
+                '\n\n<span class="section-label">IMPRESSION</span>' + escapeHtml(r.impression || '(none)') +
+                '<span class="ref-note">Only the study type and these two sections are used as context' +
+                (r.status === 'final' ? ' (attending final).' : ' (current draft).') + '</span>';
+        }
+
+        document.getElementById('refChipMain').addEventListener('click', () => {
+            if (!attachedRef) return;
+            refPreview.hidden = !refPreview.hidden;
+            refChip.classList.toggle('open', !refPreview.hidden);
+            if (!refPreview.hidden) renderRefPreview();
+        });
+
+        async function setReference(reportId) {
+            const data = await api('/api/assist/reference', { method: 'PUT', body: { report_id: reportId } });
+            attachedRef = data.reference || null;
+            renderRef();
+        }
+
+        document.getElementById('refDetach').addEventListener('click', async () => {
+            try { await setReference(null); }
+            catch (e) { showToast('Could not detach: ' + e.message, 4000); }
+        });
+
+        async function loadReference() {
+            try {
+                const data = await api('/api/assist/reference');
+                attachedRef = data.reference || null;
+                renderRef();
+                if (data.unavailable) {
+                    showToast(data.unavailable + ' is attached but no longer has FINDINGS/IMPRESSION headings — nothing is being sent.', 5000);
+                }
+            } catch (e) { console.error('Reference load failed:', e); }
+        }
+        loadReference();
+
+        // ---- Picker: shift first (active one preselected), then its reports ----
+        const refModal = document.getElementById('refModal');
+        const refPicker = document.getElementById('refPicker');
+        const refShiftsEl = document.getElementById('refShifts');
+        const refReportsEl = document.getElementById('refReports');
+        const refSearch = document.getElementById('refSearch');
+        let refShiftList = [];
+        let refShiftId = null;
+        let refReportRows = [];
+
+        function closeRefPicker() { refModal.classList.remove('active'); }
+
+        function fmtRefTime(ts) {
+            const d = new Date(ts);
+            return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' +
+                d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+        }
+
+        function renderRefShifts() {
+            refShiftsEl.innerHTML = '';
+            if (!refShiftList.length) {
+                refShiftsEl.innerHTML = '<div class="ref-empty">No shifts yet.</div>';
+                return;
+            }
+            for (const sh of refShiftList) {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'ref-item' + (sh.id === refShiftId ? ' active' : '');
+                b.innerHTML = escapeHtml(sh.name || 'Shift') +
+                    (sh.is_active ? '<span class="ri-tag active">active</span>' : '') +
+                    '<span class="ri-sub">' + escapeHtml(sh.subspecialty || 'No section') + '</span>';
+                b.addEventListener('click', () => selectRefShift(sh.id));
+                refShiftsEl.appendChild(b);
+            }
+        }
+
+        function renderRefReports() {
+            const q = refSearch.value.trim().toLowerCase();
+            const rows = refReportRows.filter(r => !q ||
+                (r.study_type || '').toLowerCase().includes(q) ||
+                (r.study_id_label || '').toLowerCase().includes(q));
+            refReportsEl.innerHTML = '';
+            if (!rows.length) {
+                refReportsEl.innerHTML = '<div class="ref-empty">' +
+                    (refReportRows.length ? 'No reports match.' : 'No reports in this shift.') + '</div>';
+                return;
+            }
+            for (const r of rows) {
+                const isFinal = !!r.final_saved_at;
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'ref-item' + (attachedRef && attachedRef.id === r.id ? ' active' : '');
+                b.innerHTML = '<span class="ri-id">' + escapeHtml(r.id) + '</span> · ' +
+                    escapeHtml(r.study_type || 'Unknown study') +
+                    (r.study_id_label ? ' · ' + escapeHtml(r.study_id_label) : '') +
+                    '<span class="ri-tag' + (isFinal ? ' final' : '') + '">' + (isFinal ? 'final' : 'draft') + '</span>' +
+                    '<span class="ri-sub">' + escapeHtml(fmtRefTime(r.created_at)) + '</span>';
+                b.addEventListener('click', async () => {
+                    try {
+                        await setReference(r.id);
+                        closeRefPicker();
+                        userInput.focus();
+                    } catch (e) { showToast(e.message, 5000); }
+                });
+                refReportsEl.appendChild(b);
+            }
+        }
+
+        async function selectRefShift(id) {
+            refShiftId = id;
+            refPicker.classList.add('step-reports');
+            renderRefShifts();
+            refSearch.value = '';
+            refReportRows = [];
+            refReportsEl.innerHTML = '<div class="ref-empty">Loading…</div>';
+            try {
+                const data = await api('/api/reports?shift_id=' + encodeURIComponent(id));
+                if (refShiftId !== id) return;      // another shift was clicked meanwhile
+                refReportRows = data.reports || [];  // newest first, as the server orders them
+                renderRefReports();
+            } catch (e) {
+                refReportsEl.innerHTML = '<div class="ref-empty">Could not load reports: ' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        async function openRefPicker() {
+            refModal.classList.add('active');
+            refPicker.classList.remove('step-reports');
+            refShiftsEl.innerHTML = '<div class="ref-empty">Loading…</div>';
+            refReportsEl.innerHTML = '';
+            try {
+                const data = await api('/api/shifts');
+                // Active shift first, then the rest newest first (server order)
+                const all = data.shifts || [];
+                refShiftList = all.filter(x => x.is_active).concat(all.filter(x => !x.is_active));
+                const first = refShiftList[0];
+                if (first) await selectRefShift(first.id); else renderRefShifts();
+            } catch (e) {
+                refShiftsEl.innerHTML = '<div class="ref-empty">Could not load shifts: ' + escapeHtml(e.message) + '</div>';
+            }
+        }
+
+        refBtn.addEventListener('click', openRefPicker);
+        refSearch.addEventListener('input', renderRefReports);
+        document.getElementById('refBack').addEventListener('click', () => refPicker.classList.remove('step-reports'));
+        document.getElementById('refCancel').addEventListener('click', closeRefPicker);
+        refModal.addEventListener('click', (e) => { if (e.target === refModal) closeRefPicker(); });
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeRefPicker(); });
+
+        // ---- "Apply to draft" ----
+        // Chat never writes the draft. The answer is handed to the Draft page,
+        // where the server turns it into the same accept/reject edit cards the
+        // read-out integration produces (each anchored on exact draft text);
+        // only saving from there changes draft_text.
+        async function applyToDraft(reportId, text) {
+            showPage('draft');
+            await initDraftPage();
+            if (editsPanel.style.display !== 'none') {
+                showToast('Finish the review that is open on Draft first, then apply again.', 4500);
+                return;
+            }
+            if (!loadedReport || loadedReport.id !== reportId) {
+                await openDraft(reportId);          // asks before discarding unsaved changes
+                if (!loadedReport || loadedReport.id !== reportId) return;
+            }
+            if (editsPanel.style.display !== 'none') {
+                showToast(reportId + ' already has suggested edits waiting — decide those first, then apply again.', 5000);
+                return;
+            }
+            const base = draftText.value;
+            setDraftStatus('Staging edits from Assist…', '');
+            try {
+                const data = await api('/api/reports/' + encodeURIComponent(reportId) + '/apply-assist', {
+                    method: 'POST', body: { draft_text: base, assist_text: text }
+                });
+                if (!loadedReport || loadedReport.id !== reportId || draftText.value !== base) {
+                    showToast('The draft changed while the edits were being staged — apply again.', 4500);
+                    return;
+                }
+                const edits = locateEdits(base, data.edits || []);
+                if (!edits.length) {
+                    setDraftStatus('Nothing in that answer maps onto this draft — no edits staged.', '');
+                    return;
+                }
+                // Held as a review job, so the cards survive leaving the study
+                // exactly as a finished review's do
+                reviewJobs.set(reportId, { status: 'ready', baseText: base, edits });
+                if (!showPendingReview(reportId)) updateReviewUi();
+            } catch (e) {
+                setDraftStatus('Could not stage the edits: ' + e.message, 'error');
+            }
+        }
 
         sendBtn.addEventListener('click', sendMessage);
         userInput.addEventListener('keypress', (e) => {

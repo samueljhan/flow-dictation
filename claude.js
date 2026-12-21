@@ -100,7 +100,8 @@ function toFinishReason(stopReason) {
 /**
  * One Claude call, gemini.generate-shaped.
  *   model          claude-* id (bare first-party id)
- *   system         system instruction text (string)
+ *   system         system instruction text — a string, or an array of strings
+ *                  sent as consecutive blocks, each a prompt-cache breakpoint
  *   contents       Gemini-shaped [{role:'user'|'model', parts:[{text}]}]
  *   maxTokens      output ceiling hint — floored at 16000 (see below)
  *   effort         'low' | 'medium' | 'high' | undefined
@@ -134,7 +135,11 @@ async function generate({ model, system, contents, maxTokens, effort, deidentifi
   while (messages.length && messages[0].role !== 'user') messages.shift();
 
   for (const m of messages) assertDeidentified(m.content, { checkHeadings: redactedFullText !== true });
-  assertDeidentified(system, { checkHeadings: false });
+  // system: one string, or an ordered list of blocks. Each block is its own
+  // cache breakpoint, so a stable prefix (playbook + knowledge + preferences)
+  // still hits when a later block (the referenced report) changes.
+  const systemBlocks = (Array.isArray(system) ? system : [system]).filter(t => typeof t === 'string' && t);
+  for (const t of systemBlocks) assertDeidentified(t, { checkHeadings: false });
 
   const req = {
     model,
@@ -146,7 +151,9 @@ async function generate({ model, system, contents, maxTokens, effort, deidentifi
     // block: the composed system prompt is byte-stable per action + study type
     // (memoised server-side), so caching the whole block as the prefix works.
     // 5m ephemeral TTL; cache writes bill at 1.25x and reads at 0.1x input.
-    ...(system ? { system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }] } : {}),
+    ...(systemBlocks.length
+      ? { system: systemBlocks.map(text => ({ type: 'text', text, cache_control: { type: 'ephemeral' } })) }
+      : {}),
     ...(grounding ? { tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 5 }] } : {}),
     ...requestConfig(model, effort)
   };

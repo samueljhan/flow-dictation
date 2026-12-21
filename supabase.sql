@@ -253,7 +253,7 @@ alter table rad_language enable row level security;
 create table if not exists review_events (
   id bigint generated always as identity primary key,
   report_id text not null references reports(id) on delete cascade,
-  source text not null check (source in ('review', 'readout')),
+  source text not null check (source in ('review', 'readout', 'assist')),
   model text,
   batch_id uuid not null,               -- groups one model call's suggestions
   latency_ms int,                       -- model call wall time; identical across a batch
@@ -366,3 +366,69 @@ alter table api_calls add column if not exists search_cost numeric not null defa
 -- exports and telemetry, and clearing is reversible (set back to null).
 -- Saving an attending final stamps it too, so both paths agree.
 alter table reports add column if not exists cleared_at timestamptz;
+
+-- ============================================================
+-- Assist: back to ONE conversation, referenced report, preferences
+-- (2026-12 — run this section on its own if the tables above already
+-- exist). Mirrored by ensureChatSchema() / ensurePreferencesSchema() /
+-- ensureTelemetrySchema() in server.js; idempotent both ways.
+-- ============================================================
+
+-- Scrub state is per message now (the daily job scrubs any message older than
+-- 14 days with scrubbed_at null). referenced_report_id on a message records
+-- which report was in context for that exchange — history, so no FK; the
+-- live attachment on the chat row follows the report (set null on delete).
+alter table assist_messages add column if not exists scrubbed_at timestamptz;
+alter table assist_messages add column if not exists referenced_report_id text;
+alter table assist_chats add column if not exists referenced_report_id text references reports(id) on delete set null;
+create index if not exists assist_messages_scrub_due_idx on assist_messages (created_at) where scrubbed_at is null;
+
+-- Every message of every chat moves to the canonical "Main" row (the id is
+-- MAIN_CHAT_ID's default in server.js); emptied chat rows are deleted. Ids and
+-- created_at are untouched, so the merged stream stays in chronological
+-- order. Aborts (rolling back) if the message count would change.
+do $$
+declare
+  main constant uuid := '00000000-0000-4000-8000-0000000000fd';
+  before_n int;
+  after_n int;
+begin
+  select count(*) into before_n from assist_messages;
+  insert into assist_chats (id, title) values (main, 'Main') on conflict (id) do nothing;
+  update assist_messages m set scrubbed_at = c.scrubbed_at
+    from assist_chats c
+   where m.chat_id = c.id and c.id <> main and c.scrubbed_at is not null and m.scrubbed_at is null;
+  update assist_messages set chat_id = main where chat_id is distinct from main;
+  update assist_feedback set chat_id = main where chat_id is not null and chat_id <> main;
+  delete from assist_chats where id <> main;
+  select count(*) into after_n from assist_messages;
+  if after_n <> before_n then
+    raise exception 'single-chat migration would change the message count (% -> %)', before_n, after_n;
+  end if;
+  update assist_chats c set
+      created_at = coalesce((select min(created_at) from assist_messages), c.created_at),
+      updated_at = coalesce((select max(created_at) from assist_messages), c.updated_at),
+      scrubbed_at = null
+   where c.id = main;
+end $$;
+
+-- "Apply to draft" stages Assist answers as edit cards: a third source
+alter table review_events drop constraint if exists review_events_source_check;
+alter table review_events add constraint review_events_source_check
+  check (source in ('review', 'readout', 'assist'));
+
+-- Assist preferences: standing instructions appended to every Assist system
+-- prompt. One row for now ('default'); user_id is the multi-user key.
+create table if not exists user_preferences (
+  user_id text primary key default 'default',
+  content text not null default '',
+  updated_at timestamptz not null default now()
+);
+alter table user_preferences enable row level security;
+insert into user_preferences (user_id, content) values ('default',
+'- When editing or reviewing report text, show changes in the context of the full passage, not isolated snippets.
+- Never number impression items (PowerScribe paste drops numbering).
+- No patient age/sex in drafted clinical indications.
+- Filled templates come back as clean text with no bracketed placeholders; items still to confirm go in notes below the report.
+- Spine CT: summarize across levels, don''t fill level-by-level.')
+on conflict (user_id) do nothing;

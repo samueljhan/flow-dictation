@@ -415,6 +415,19 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.equal(table.length, 3);
     assert.match(table[2], /^12\/20\/2026\tRenal biopsy\t/);
     assert.equal((await h.api('GET /api/ir/procedures?q=renal')).body.procedures[0].use_count, 1);
+
+    // Removing a patient's case unticks "I scrubbed in", so it does not come straight back
+    await h.api('PUT /api/ir/patients/' + pid, { scrubbed_in: true, today: TODAY });
+    const mine = (await h.api('GET /api/ir/cases')).body.cases.find(c => c.patient_id === pid);
+    assert.equal((await h.api('DELETE /api/ir/cases/' + mine.id)).body.deleted, true);
+    const p = (await h.api('GET /api/ir/patients/' + pid)).body.patient;
+    assert.deepEqual([p.complete, p.scrubbed_in], [true, false]);
+    assert.equal((await h.api('GET /api/ir/cases')).body.cases.length, 1);
+    // Back in, with its reflections, for the tests that follow
+    assert.equal((await h.api('PUT /api/ir/patients/' + pid, { scrubbed_in: true, today: TODAY })).body.message, 'Added to Case log');
+    const back = (await h.api('GET /api/ir/cases')).body.cases.find(c => c.patient_id === pid);
+    await h.api('PUT /api/ir/cases/' + back.id, { went, learned: 'Insufflate more.' });
+    assert.deepEqual(leaks(await atRest()), []);
   });
 
   await t.test('template save bumps the version and keeps the one it replaced', async () => {

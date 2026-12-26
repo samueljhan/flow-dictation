@@ -732,3 +732,128 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
         }
     });
 })();
+
+// ==================== Case log tab ====================
+// Cases arrive on their own when a patient is ticked both "Procedure
+// complete" and "I scrubbed in"; others are added by hand. The two
+// reflections save as they are typed.
+(() => {
+    'use strict';
+    const IR = window.FDIr;
+    const { $, esc, call, today } = IR;
+    const host = $('irCaseView');
+    let cases = [], table = '';
+    const opt = (v, sel) => '<option' + (v === sel ? ' selected' : '') + '>' + esc(v) + '</option>';
+    const usToday = () => { const t = today(); return t.slice(5, 7) + '/' + t.slice(8, 10) + '/' + t.slice(0, 4); };
+    function flash(msg, isError) {
+        const f = $('irCaseFlash');
+        if (!f) return showToast(msg, 3000);
+        f.textContent = msg; f.classList.toggle('err', !!isError);
+        clearTimeout(f._t); f._t = setTimeout(() => { f.textContent = ''; }, isError ? 5000 : 2400);
+    }
+    function render() {
+        const roles = IR.boot.roles, names = IR.boot.procedures.map(x => x.name);
+        const lastSite = (cases.find(c => c.site) || {}).site || '';
+        host.innerHTML = `<div class="actions"><div class="head">Case log <span class="sub">${cases.length} case${cases.length === 1 ? '' : 's'}</span></div><span class="sp"></span><button class="primary" data-act="copycases"${cases.length ? '' : ' disabled'}>Copy as table</button></div>
+<div class="card"><div class="head">Add a case by hand</div>
+  <div class="grid">
+    <label>Date<input id="irCaseDate" autocomplete="off" value="${usToday()}"></label>
+    <label style="grid-column:span 2">Procedure<input id="irCaseProc" autocomplete="off" list="irCaseProcList" placeholder="Start typing"><datalist id="irCaseProcList">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
+    <label>CPT<input id="irCaseCpt" autocomplete="off" placeholder="Fills for known procedures"></label>
+    <label>Attending<input id="irCaseAtt" autocomplete="off"></label>
+    <label>Role<select id="irCaseRole">${roles.map(r => opt(r, 'First assistant')).join('')}</select></label>
+    <label>Site<input id="irCaseSite" autocomplete="off" value="${esc(lastSite)}"></label>
+  </div>
+  <div class="actions" style="margin-top:10px"><button class="ghost" data-act="addcase">Add case</button><span class="flash" id="irCaseFlash" role="status"></span></div>
+  <p class="note-sm">Cases also arrive here on their own when you tick both “Procedure complete” and “I scrubbed in” on a patient.</p>
+</div>
+${cases.map(c => `<div class="case" data-case="${c.id}">
+  <div class="top"><b>${esc(c.procedure_name)}</b><span class="meta">${esc(c.case_date)} · CPT ${esc(c.cpt || '***')} · Dr. ${esc(c.attending || '***')} · ${esc(c.patient_type)} · ${c.source === 'from_patient' ? 'From patient' : 'Manual'}</span><span class="sp" style="flex:1"></span>
+    <input class="site" data-site="${c.id}" autocomplete="off" value="${esc(c.site)}" placeholder="Site" aria-label="Site"><select data-role="${c.id}" aria-label="Role">${roles.map(r => opt(r, c.role)).join('')}</select><button class="ghost" data-del="${c.id}">Remove</button></div>
+  <div class="refl"><label>How the case went<textarea data-refl="${c.id}:went" autocomplete="off" placeholder="Access, what was hard, anything unexpected">${esc(c.went)}</textarea></label>
+    <label>What I learned<textarea data-refl="${c.id}:learned" autocomplete="off" placeholder="What to do the same or differently next time">${esc(c.learned)}</textarea></label></div>
+</div>`).join('')}
+<p class="note-sm">CPT codes are suggestions from the procedure library. Check them before entering a case in the ACGME log.</p>`;
+    }
+    async function load() {
+        const d = await call('/cases');
+        cases = d.cases; table = d.table;
+    }
+    IR.views['ir-case-log'] = async () => {
+        await flushAll();
+        IR.boot.procedures = (await call('/procedures')).procedures;
+        await load();
+        render();
+    };
+
+    // One pending save per case, so typing in both boxes sends one request
+    const timers = new Map();
+    const body = id => {
+        const el = host.querySelector('[data-case="' + id + '"]');
+        return el ? {
+            role: el.querySelector('[data-role]').value, site: el.querySelector('[data-site]').value,
+            went: el.querySelector('[data-refl$=":went"]').value, learned: el.querySelector('[data-refl$=":learned"]').value
+        } : null;
+    };
+    function save(id) {
+        clearTimeout((timers.get(id) || {}).t);
+        const b = body(id);
+        timers.delete(id);
+        if (!b) return Promise.resolve();
+        const c = cases.find(x => String(x.id) === String(id));
+        if (c) Object.assign(c, b);
+        return call('/cases/' + id, 'PUT', b).catch(e => flash('Could not save the case: ' + e.message, true));
+    }
+    function queue(id, wait) {
+        clearTimeout((timers.get(id) || {}).t);
+        timers.set(id, { t: setTimeout(() => save(id), wait) });
+    }
+    const flushAll = () => Promise.all([...timers.keys()].map(save));
+
+    host.addEventListener('input', e => {
+        const t = e.target;
+        if (t.dataset.refl) return queue(t.dataset.refl.split(':')[0], 800);
+        if (t.dataset.site) return queue(t.dataset.site, 800);
+        if (t.id === 'irCaseProc') {
+            const lib = IR.boot.procedures.find(x => x.name.toLowerCase() === t.value.trim().toLowerCase());
+            if (lib && !$('irCaseCpt').value) $('irCaseCpt').value = lib.suggested_cpt || '';
+        }
+    });
+    host.addEventListener('change', e => { if (e.target.dataset.role) save(e.target.dataset.role); });
+    host.addEventListener('click', async e => {
+        const t = e.target.closest('button');
+        if (!t || t.disabled) return;
+        if (t.dataset.del) {
+            const c = cases.find(x => String(x.id) === t.dataset.del);
+            if (c && (c.went || c.learned) && !confirm('Remove this case and what you wrote about it?')) return;
+            clearTimeout((timers.get(t.dataset.del) || {}).t); timers.delete(t.dataset.del);
+            try {
+                await call('/cases/' + t.dataset.del, 'DELETE');
+                await flushAll(); await load(); render();
+            } catch (err) { flash(err.message, true); }
+            return;
+        }
+        if (t.dataset.act === 'copycases') {
+            await flushAll();
+            try { await load(); } catch (err) { /* copy what is on screen */ }
+            return IR.copyText(table, 'Case log copied as a table');
+        }
+        if (t.dataset.act === 'addcase') {
+            const name = $('irCaseProc').value.trim();
+            if (!name) return flash('Enter the procedure', true);
+            t.disabled = true;
+            try {
+                await flushAll();
+                const d = await call('/cases', 'POST', {
+                    date: $('irCaseDate').value, procedure: name, cpt: $('irCaseCpt').value, attending: $('irCaseAtt').value,
+                    role: $('irCaseRole').value, site: $('irCaseSite').value, today: today()
+                });
+                IR.boot.procedures = (await call('/procedures')).procedures;
+                await load(); render();
+                flash(d.procedure_created ? 'Added, and the procedure is saved for next time' : 'Added');
+            } catch (err) { flash(err.message, true); t.disabled = false; }
+        }
+    });
+    document.addEventListener('fd:page', () => { flushAll(); });
+    window.addEventListener('pagehide', () => { flushAll(); });
+})();

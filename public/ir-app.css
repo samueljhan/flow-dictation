@@ -158,3 +158,14 @@
 .irw .blurb { color: #cfcfcf; line-height: 1.5; min-width: 320px; }
 .irw .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
 .irw .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+
+/* ---- Case log ---- */
+.irw .case { border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.irw .case .top { display: flex; gap: 8px 16px; flex-wrap: wrap; align-items: center; font-size: 13px; }
+.irw .case .top b { font-weight: 600; }
+.irw .case .meta { color: var(--muted); font-size: 12.5px; }
+.irw .case .site { width: 150px; }
+.irw .case .refl { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.irw .case .refl label { font-size: 11.5px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.irw .case textarea { min-height: 64px; resize: vertical; background: #1c1c1c; width: 100%; box-sizing: border-box; }
+@media (max-width: 760px) { .irw .case .refl { grid-template-columns: 1fr; } }

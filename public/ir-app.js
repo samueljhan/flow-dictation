@@ -234,9 +234,9 @@
     }
 
     // ---- Shift ----
-    // The date of the working list. Starting a shift for the day after the
-    // last one offers that shift's patients to carry over; any other date
-    // starts empty. Patients left behind stay on their old shift.
+    // The date of the working list. Starting a shift offers the patients of
+    // the latest earlier shift to carry over, whatever the gap. Patients
+    // left behind stay on their old shift.
     const shiftUi = { open: false, date: '', info: null, groups: null, checked: new Set(), busy: false, error: '' };
     function renderShiftBar() {
         const bar = $('irShiftBar');
@@ -257,8 +257,7 @@
                         '<p class="note-sm">Patients you leave unticked stay on the earlier shift. Find them under All patients.</p>';
                 } else {
                     const why = !i.previous ? (i.existing ? '' : 'No earlier shift to carry over from.')
-                        : i.carry ? `Nobody is left on ${IR.shiftLabel(i.previous.shift_date)} to carry over.`
-                        : `The last shift before this date was ${IR.shiftLabel(i.previous.shift_date)}, more than a day earlier, so nothing is carried over.`;
+                        : `Nobody is left on ${IR.shiftLabel(i.previous.shift_date)} to carry over.`;
                     body = `<button class="primary" data-act="shift-empty"${shiftUi.busy ? ' disabled' : ''}>${verb}</button>` +
                         `<p class="note-sm">${esc(why)}${i.existing ? ' This date already has a shift; opening it shows its patients.' : ' The list starts empty. Earlier patients stay on their shift, under All patients.'}</p>`;
                 }
@@ -1008,7 +1007,7 @@ ${cases.map(c => `<div class="case" data-case="${c.id}">
             B.raw.map(r => [esc(when(r)), esc(r.record_no), esc(r.slot), Number(r.chars).toLocaleString(), esc(idCounts(r.id_counts)), mono(r.text_redacted)]),
             'Nothing filed yet. Every paste is stored here as the model received it.');
         if (sheet === 'patients') return tbl(['Record', 'Consulted', 'Shift', 'Service', 'Procedure', 'Bleeding risk', 'Status', 'Complete', 'Scrubbed', 'Sources', 'Open items', ''],
-            B.patients.map(p => [esc(p.record_no), esc(p.consulted || IR.monthLabel(p.consult_month)), esc(p.shift_date ? IR.shiftLabel(p.shift_date) : ''), esc(p.service), esc(p.procedure), esc(p.bleeding_risk), pill(p.status),
+            B.patients.map(p => [esc(p.record_no), esc(p.consulted || IR.monthLabel(p.consult_month)), esc(p.shift_date ? IR.shiftLabel(p.shift_date) : IR.monthLabel(p.shift_month)), esc(p.service), esc(p.procedure), esc(p.bleeding_risk), pill(p.status),
                 p.complete ? 'Yes' : '', p.scrubbed_in ? 'Yes' : '', p.sources, p.open_items,
                 p.deidentified ? '<span class="pill deid">De-identified</span>' : '<button class="ghost" data-deid="' + esc(p.id) + '" data-rec="' + esc(p.record_no) + '">De-identify this patient</button>']),
             'No patients yet.') +

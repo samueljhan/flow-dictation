@@ -5295,6 +5295,7 @@ const IR_WORKSPACE_DDL = [
   opened_seq bigint not null default nextval('ir_touch_seq')   
 )`,
   `alter table ir_patients add column if not exists shift_id bigint references ir_shifts(id) on delete set null`,
+  `alter table ir_patients add column if not exists shift_month text`,
   `alter table ir_patients alter column status set default 'indeterminate'`,
   `alter table ir_patients drop constraint if exists ir_patients_status_check`,
   `alter table ir_patients add constraint ir_patients_status_check check (status in ('ready', 'pending', 'indeterminate', 'deferred', 'signed_off'))`,
@@ -5325,6 +5326,7 @@ const IR_WORKSPACE_DDL = [
   at_ct bytea, at_iv bytea, at_tag bytea         
 )`,
   `alter table ir_plan_events add column if not exists from_shift_id bigint references ir_shifts(id) on delete set null`,
+  `alter table ir_plan_events add column if not exists from_shift_month text`,
   `create index if not exists ir_plan_events_patient_idx on ir_plan_events (patient_id, id desc)`,
   `alter table ir_templates add column if not exists version int not null default 1`,
   `create table if not exists ir_template_versions (

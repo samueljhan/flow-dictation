@@ -241,12 +241,12 @@ module.exports = function mountIrWorkspace(app, deps) {
   }
   const dayGap = (from, to) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
   // Where a shift on `date` would carry patients over from: the latest shift
-  // before that date — and only when it is exactly the day before.
+  // dated before it, whatever the gap (Friday to Monday, or after days off).
   async function carrySource(date) {
     const prev = await db.one(`select ${SHIFT_COLS} from ir_shifts where shift_date < $1::date order by shift_date desc limit 1`, [date]);
     if (!prev) return { previous: null, carry: false };
     const gap = dayGap(prev.shift_date, date);
-    return { previous: { ...shiftOut(prev), gap_days: gap }, carry: gap === 1 };
+    return { previous: { ...shiftOut(prev), gap_days: gap }, carry: true };
   }
 
   // Rail, List and the chat's dropdown: one light row per patient. With a
@@ -324,7 +324,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     res.json({ shift: shiftOut(shift), groups, total: rows.length });
   }));
   // Start (or re-open) the shift for a date and make it the current one.
-  // carry_patient_ids move from the day-before shift to this one; everyone
+  // carry_patient_ids move from the latest earlier shift to this one; everyone
   // else stays on the shift they were on. Nothing is deleted.
   router.post('/shifts', route('shift start', async (req, res) => {
     const b = req.body || {};
@@ -332,7 +332,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     const ids = [...new Set((Array.isArray(b.carry_patient_ids) ? b.carry_patient_ids : []).map(String))];
     if (ids.some(id => !UUID_RE.test(id))) throw bad('Unknown patient in the carry-over list.');
     const { previous, carry } = await carrySource(date);
-    if (ids.length && !carry) throw bad('Carry-over is only offered from the shift of the day before.');
+    if (ids.length && !carry) throw bad('There is no earlier shift to carry patients over from.');
     const out = await db.tx(async client => {
       const shift = (await client.query(
         `insert into ir_shifts (shift_date, carried_from_shift_id, note, started_at) values ($1::date, $2, $3, clock_timestamp())
@@ -1086,7 +1086,7 @@ module.exports = function mountIrWorkspace(app, deps) {
 
   router.get('/workbook', route('workbook', async (req, res) => {
     const [patients, procedures, { ref, sources }, raw, plans, notes, feedback, templates, versions, counts] = await Promise.all([
-      db.many(`select p.id, p.record_no, p.status, p.outpatient, p.procedure_key, p.complete, p.scrubbed_in, p.scrubbed, p.consult_month, p.overview,
+      db.many(`select p.id, p.record_no, p.status, p.outpatient, p.procedure_key, p.complete, p.scrubbed_in, p.scrubbed, p.consult_month, p.shift_month, p.overview,
                       p.ident_ct, p.ident_iv, p.ident_tag, p.facts->>'service' as service,
                       (select to_char(s.shift_date, 'YYYY-MM-DD') from ir_shifts s where s.id = p.shift_id) as shift_date,
                       (select count(*)::int from ir_inputs i where i.patient_id = p.id) as sources
@@ -1117,7 +1117,7 @@ module.exports = function mountIrWorkspace(app, deps) {
       patients: patients.map(p => {
         const proc = procOf(procedures, p.procedure_key);
         const ident = p.scrubbed ? null : S.decryptJson(p.ident_ct, p.ident_iv, p.ident_tag);
-        return { id: p.id, record_no: p.record_no, consulted: ident && ident.consulted ? S.usDate(ident.consulted) : '', consult_month: p.consult_month, shift_date: p.shift_date || '',
+        return { id: p.id, record_no: p.record_no, consulted: ident && ident.consulted ? S.usDate(ident.consulted) : '', consult_month: p.consult_month, shift_date: p.shift_date || '', shift_month: p.shift_month || '',
           service: /\[/.test(p.service || '') ? '' : (p.service || ''),
           procedure: proc.short_name, bleeding_risk: proc.bleeding_risk || '', status: p.status, complete: p.complete, scrubbed_in: p.scrubbed_in,
           sources: p.sources, open_items: (p.overview || []).filter(b => b.kind !== 'pending').length, deidentified: p.scrubbed };
@@ -1136,7 +1136,8 @@ module.exports = function mountIrWorkspace(app, deps) {
 
   // The only thing that removes data. The identifier blob (with the consult
   // date), the lookup hashes and every encrypted blob on this patient's rows
-  // (maps, case date, row times) go; the token-form text and the months stay.
+  // (maps, case date, row times) go, and so do the links to a dated shift;
+  // the token-form text and the months stay.
   router.post('/patients/:id/deidentify', route('de-identify', async (req, res) => {
     const o = await openPatient(req.params.id);
     if (!req.body || req.body.confirm !== o.row.record_no) throw bad(`Confirm by sending the record number (${o.row.record_no}).`);
@@ -1144,7 +1145,16 @@ module.exports = function mountIrWorkspace(app, deps) {
       let n = 0;
       await client.query(
         `update ir_patients set ident_ct = null, ident_iv = null, ident_tag = null, map_ct = null, map_iv = null, map_tag = null,
-                mrn_hash = null, name_hash = null, scrubbed = true where id = $1`, [o.row.id]);
+                mrn_hash = null, name_hash = null, scrubbed = true,
+                shift_month = coalesce((select to_char(s.shift_date, 'YYYY-MM') from ir_shifts s where s.id = ir_patients.shift_id), shift_month),
+                shift_id = null
+          where id = $1`, [o.row.id]);
+      // A shift date is a full date, so the patient comes off the shift (they
+      // show only under All patients) and carry-over history keeps a month.
+      await client.query(
+        `update ir_plan_events e set from_shift_month = (select to_char(s.shift_date, 'YYYY-MM') from ir_shifts s where s.id = e.from_shift_id),
+                from_shift_id = null
+          where e.patient_id = $1 and e.from_shift_id is not null`, [o.row.id]);
       // Plan history keeps its month; the encrypted time of each change goes
       await client.query(`update ir_plan_events set at_ct = null, at_iv = null, at_tag = null where patient_id = $1`, [o.row.id]);
       for (const table of ['ir_inputs', 'ir_note_drafts', 'ir_note_versions', 'ir_overview_notes', 'ir_overview_feedback', 'ir_chat_messages', 'ir_case_log']) {

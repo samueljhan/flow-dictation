@@ -89,14 +89,17 @@ The DDL in force is in `supabase.sql` and mirrored in `ensureIrSchema()` in
   says which shift a patient is on. The rail, the List, the chat's dropdown
   and the chat's workup list follow the current shift (the one started or
   re-opened most recently); "All patients" lifts the filter. Starting a shift
-  for the day after the latest earlier one offers that shift's patients to
-  carry over (ready, pending and indeterminate ticked; deferred and signed off
-  unticked). Any other date starts empty. Nothing is deleted. Filing a paste
-  puts the patient on the running shift.
+  offers the patients of the latest earlier shift to carry over, whatever the
+  gap (ready, pending and indeterminate ticked; deferred and signed off
+  unticked). Nothing is deleted. Filing a paste puts the patient on the
+  running shift.
 - **Shift dates are plaintext.** They are operational, not patient data.
   `ir_shifts.shift_date` and `started_at` are the one place a full date is
   stored in the clear, and a patient row points at one through `shift_id`.
-  The patient tables themselves still hold no full date.
+  The patient tables themselves still hold no full date. De-identifying a
+  patient nulls `shift_id` and each carry-over event's `from_shift_id`,
+  keeping `shift_month` / `from_shift_month`, so the patient comes off the
+  shift and shows only under "All patients".
 - **`indeterminate` status** (white), between pending and deferred, and the
   default for a newly filed patient: not sure yet what IR is doing.
 

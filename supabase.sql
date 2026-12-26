@@ -497,7 +497,10 @@ create sequence if not exists ir_touch_seq;        -- orders 'most recently open
 -- A shift is one working day's list. Its date is operational, not patient
 -- data, so it is plaintext. A patient belongs to at most one shift; starting
 -- a new shift moves the patients that are carried over and leaves the rest
--- on the shift they were on. Nothing is deleted.
+-- on the shift they were on. Nothing is deleted. De-identifying a patient
+-- takes them off their shift: shift_id and each carry-over event's
+-- from_shift_id are nulled and only the month is kept, so none of that
+-- patient's rows resolves to a full date.
 create table if not exists ir_shifts (
   id bigint generated always as identity primary key,
   shift_date date not null unique,
@@ -532,6 +535,7 @@ create table if not exists ir_patients (
 );
 -- For a database created before shifts and the 'indeterminate' status
 alter table ir_patients add column if not exists shift_id bigint references ir_shifts(id) on delete set null;
+alter table ir_patients add column if not exists shift_month text;   -- 'YYYY-MM' of the last shift, kept when de-identifying nulls shift_id
 alter table ir_patients alter column status set default 'indeterminate';
 alter table ir_patients drop constraint if exists ir_patients_status_check;
 alter table ir_patients add constraint ir_patients_status_check check (status in ('ready', 'pending', 'indeterminate', 'deferred', 'signed_off'));
@@ -566,6 +570,7 @@ create table if not exists ir_plan_events (
   at_ct bytea, at_iv bytea, at_tag bytea         -- when it changed, encrypted
 );
 alter table ir_plan_events add column if not exists from_shift_id bigint references ir_shifts(id) on delete set null;
+alter table ir_plan_events add column if not exists from_shift_month text;   -- 'YYYY-MM' of that shift, kept when de-identifying nulls from_shift_id
 create index if not exists ir_plan_events_patient_idx on ir_plan_events (patient_id, id desc);
 
 -- Template history. ir_templates stays the live row; each save copies the

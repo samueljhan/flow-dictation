@@ -140,6 +140,8 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.ok(r.body.filed.identifiers >= 6);
     assert.deepEqual(leaks(r.body.filed.received), []);    // "What the model received"
     assert.ok(r.body.filed.changes.some(c => c.startsWith('Procedure: G tube')));
+    // Filing reads the paste and nothing more: no Overview, no output is written until asked for
+    assert.deepEqual([p.overview.built, p.overview.stale, p.overview.bullets.length, Object.keys(p.drafts).length], [false, true, 0, 0]);
 
     // At rest: tokens and ciphertext only
     assert.deepEqual(await restLeaks(), []);
@@ -241,6 +243,7 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.match(calls[0].message, /Hold apixaban for 4 doses \(6 doses if CrCl under 50\) prior to the procedure\./);                 // from ir_reference, not from the model
     const bullets = r.body.patient.overview.bullets;
     assert.equal(bullets.length, 3);
+    assert.deepEqual([r.body.patient.overview.stale, r.body.patient.overview.built], [false, true]);
     assert.equal(bullets[1].text, 'Consent not yet obtained for Whitlock, Marian; call the daughter at 555-201-8890.');
 
     const fb = await h.api('PUT /api/ir/patients/' + pid + '/overview-feedback',
@@ -307,11 +310,22 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.deepEqual(await restLeaks(), []);
 
     // The edit survives a reload and a change of plan; the untouched ones go stale
+    const quiet = h.mark();
     await h.api('PUT /api/ir/patients/' + pid, { consented: true, today: TODAY });
     const p = (await h.api('GET /api/ir/patients/' + pid)).body.patient;
     assert.equal(p.drafts.consult.text, edited);
     assert.equal(p.drafts.consult.edited, true);
     assert.equal(p.drafts.progress.stale, true);
+    // ...and that is all that happens: out of date, not rebuilt. Viewing a
+    // stale output returns it as it is; only an explicit rebuild calls a model.
+    assert.deepEqual([p.overview.stale, p.overview.built], [true, true]);
+    const stale = await h.api('POST /api/ir/patients/' + pid + '/outputs/progress', { today: TODAY });
+    assert.deepEqual([stale.body.built, stale.body.draft.stale], [false, true]);
+    assert.equal(h.since(quiet).length, 0);
+    assert.equal(h.calls.redact.length, quiet.r);
+    const fresh = await h.api('POST /api/ir/patients/' + pid + '/outputs/progress', { today: TODAY, rebuild: true });
+    assert.deepEqual([fresh.body.built, fresh.body.draft.stale], [true, false]);
+    assert.equal(h.since(quiet).length, 1);
     const kept = await h.api('POST /api/ir/patients/' + pid + '/outputs/consult', { today: TODAY });
     assert.equal(kept.body.built, false);
     assert.equal(kept.body.draft.text, edited);
@@ -374,7 +388,7 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.equal(h.since(m).filter(c => !/redact/.test(c.label || '')).length, 0);
 
     // Once the Brief summary is rebuilt for the current data, the list shows it
-    await h.api('POST /api/ir/patients/' + pid + '/outputs/blurb', { today: TODAY });
+    await h.api('POST /api/ir/patients/' + pid + '/outputs/blurb', { today: TODAY, rebuild: true });
     assert.match((await rows()).find(x => x.id === pid).blurb, /^IR note for Marian Whitlock \(MRN 48213377\)\./);
     const events = await h.db.many(`select status, via from ir_plan_events where patient_id = $1 order by id`, [other.id]);
     assert.deepEqual(events.map(e => e.status + '/' + e.via), ['pending/paste', 'deferred/status_button', 'pending/by_hand']);

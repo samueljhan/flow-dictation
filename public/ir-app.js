@@ -202,7 +202,7 @@
     <div class="card stack">
       <div class="stale" id="irStale" hidden><span>You edited this text. Newly filed data is not applied to it.</span><button class="ghost" data-act="regen">Discard edits and rebuild</button></div>
       <textarea id="irOutText" spellcheck="false" autocomplete="off" aria-label="Generated text"></textarea>
-      <div class="actions"><span class="flash" id="irFlash" role="status"></span><span class="sp"></span><span class="dim" id="irOutMeta" style="font-size:11.5px"></span></div>
+      <div class="actions"><button class="ghost" id="irBuildBtn" data-act="build">Rebuild</button><span class="badge-stale" id="irOutBadge" hidden>Out of date</span><span class="flash" id="irFlash" role="status"></span><span class="sp"></span><span class="dim" id="irOutMeta" style="font-size:11.5px"></span></div>
       <div id="irConfirmBox" hidden></div>
     </div>
   </div>
@@ -305,7 +305,12 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
         if (!p) return;
         const o = p.overview, dis = p.deidentified ? ' disabled' : '';
         const read = o.bullets.filter(b => b.read), show = ui.showHid ? o.bullets : o.bullets.filter(b => !b.read);
-        box.innerHTML = `<div class="head">Overview${ui.refreshing ? ' <span class="sub">updating…</span>' : ''}</div><p class="oblurb">${esc(o.summary)}</p><ul class="ob">` +
+        // The bullets are rewritten only when the resident asks. A filing or a
+        // plan change marks them out of date; the summary line above them is
+        // always current (it falls back to the rule-based line).
+        const head = p.deidentified ? '' : `<button class="ghost sm" data-act="rebuild-overview"${ui.refreshing ? ' disabled' : ''}>${ui.refreshing ? 'Rebuilding…' : o.built ? 'Rebuild' : 'Build'}</button>` +
+            (o.stale && !ui.refreshing ? `<span class="badge-stale">${o.built ? 'Out of date' : 'Not built yet'}</span>` : '');
+        box.innerHTML = `<div class="head">Overview ${head}</div><p class="oblurb">${esc(o.summary)}</p><ul class="ob">` +
             show.map(b => {
                 const open = ui.menu === b.hash, d = `data-hash="${esc(b.hash)}"`;
                 return `<li class="${b.kind === 'red_flag' ? 'red' : ''}${b.read ? ' off' : ''}${open || b.rating || b.note ? ' has' : ''}"><span class="ot">${esc(b.text)}</span>${b.rating ? `<span class="mark">${b.rating === 'up' ? '👍' : '👎'}</span>` : ''}${b.note ? '<span class="mark" title="You left a note">✎</span>' : ''}${p.deidentified ? '' : `<button class="more" data-more="1" ${d} aria-label="Rate, add a note, or mark read" aria-expanded="${open}">…</button>`}</li>` +
@@ -325,39 +330,60 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
         $('irOtabs').innerHTML = IR.boot.outputs.map(([k, t]) => `<button class="otab${k === ui.out ? ' active' : ''}" data-out="${k}" role="tab" aria-selected="${k === ui.out}">${esc(t)}</button>`).join('');
         const d = p.drafts[ui.out], ta = $('irOutText');
         ta.readOnly = !!p.deidentified;
-        if (d && (!d.stale || d.edited || p.deidentified)) return showDraft(d);
-        if (p.deidentified) { ta.value = ''; ta.placeholder = 'This output was never built for this patient.'; $('irStale').hidden = true; $('irOutMeta').textContent = ''; $('irConfirmBox').hidden = true; return; }
-        build(ui.out, false);
+        // A build already running for this patient and tab keeps the box
+        if (ui.building && ui.buildingFor === p.id + ':' + ui.out) return;
+        if (d) return showDraft(d);
+        // Nothing is built until the resident asks for it
+        ta.disabled = false; ta.value = '';
+        ta.placeholder = p.deidentified ? 'This output was never built for this patient.'
+            : 'Not built yet. Press Build to write the ' + outName(ui.out).toLowerCase() + ' from the filed data and the plan.';
+        $('irStale').hidden = true; $('irOutMeta').textContent = ''; $('irConfirmBox').hidden = true;
+        buildControls(null);
+    }
+    // The Build / Rebuild button and its "Out of date" badge. An edited output
+    // has its own "Discard edits and rebuild" instead, and is never marked.
+    function buildControls(d, building) {
+        const btn = $('irBuildBtn'), badge = $('irOutBadge'), p = P();
+        btn.hidden = !p || p.deidentified || !!(d && d.edited);
+        btn.disabled = !!building;
+        btn.textContent = building ? 'Building…' : d ? 'Rebuild' : 'Build';
+        badge.hidden = building || !d || !d.stale || d.edited || p.deidentified;
     }
     function showDraft(d) {
         const ta = $('irOutText');
         ta.disabled = false;
         ta.placeholder = '';
         if (ta.value !== d.text) ta.value = d.text;
+        buildControls(d);
         $('irStale').hidden = !d.edited;
         $('irOutMeta').textContent = d.model_name ? 'Built by ' + d.model_name : '';
         const box = $('irConfirmBox'), items = d.to_confirm || [];
         box.hidden = !items.length || d.edited;
         box.innerHTML = items.length ? '<div class="confirm-head">To confirm</div><ul class="confirm">' + items.map(i => '<li>' + esc(i) + '</li>').join('') + '</ul>' : '';
     }
-    // Build (or rebuild) one output. A build that finishes after the resident
-    // has moved to another patient or tab is kept for later, not shown.
-    function build(key, rebuild) {
+    // Build (or rebuild) one output — only ever from a click. A build that
+    // finishes after the resident has moved to another patient or tab is kept
+    // for later, not shown.
+    function build(key) {
         const id = IR.sel, ta = $('irOutText');
         ta.value = '';
         ta.placeholder = 'Building the ' + outName(key).toLowerCase() + '…';
         ta.disabled = true;
         $('irStale').hidden = true; $('irConfirmBox').hidden = true; $('irOutMeta').textContent = '';
-        const run = call('/patients/' + id + '/outputs/' + key, 'POST', { today: today(), rebuild })
+        buildControls(P().drafts[key], true);
+        ui.buildingFor = id + ':' + key;
+        const run = call('/patients/' + id + '/outputs/' + key, 'POST', { today: today(), rebuild: true })
             .then(d => {
                 if (IR.sel !== id) return null;
                 P().drafts[key] = d.draft;
                 if (key === 'blurb') { P().overview.summary = d.draft.text; renderOverview(); refreshRows(); }
-                if (ui.out === key && ui.building === run) showDraft(d.draft);
+                if (ui.building === run) { ui.building = null; ui.buildingFor = null; }
+                if (ui.out === key) showDraft(d.draft);
                 return d.draft;
             })
             .catch(e => {
-                if (IR.sel === id && ui.out === key && ui.building === run) { ta.disabled = false; ta.placeholder = 'Could not build this output: ' + e.message + ' Click the tab to try again.'; }
+                if (ui.building === run) { ui.building = null; ui.buildingFor = null; }
+                if (IR.sel === id && ui.out === key) { renderOutputs(); flash('irFlash', 'Could not build this output: ' + e.message, true); }
                 return null;
             })
             .finally(() => { if (ui.building === run) ui.building = null; });
@@ -398,29 +424,22 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
     }
 
     // ---- After any change to the filed data or the plan ----
+    // Nothing here calls a model: the server marks the Overview and the built
+    // outputs stale, and the badges say so until the resident presses Rebuild.
     async function refreshRows() {
         try { await IR.loadPatients(); renderRail(); } catch (e) { /* the rail keeps what it has */ }
     }
-    let derivedTimer = null;
-    // The Overview and the output on screen follow the data: rewritten a
-    // moment after the last change, unless the resident edited the output.
-    function refreshDerived() {
-        clearTimeout(derivedTimer);
-        derivedTimer = setTimeout(async () => {
-            const id = IR.sel, p = P();
-            if (!p || p.deidentified || currentPage !== 'ir-patients') return;
-            if (p.overview.stale) {
-                ui.refreshing = true; renderOverview();
-                try {
-                    const d = await call('/patients/' + id + '/overview', 'POST', { today: today() });
-                    if (IR.sel === id) { P().overview = d.patient.overview; refreshRows(); }
-                } catch (e) { flash('irFlash0', 'The Overview could not be updated: ' + e.message, true); }
-                ui.refreshing = false;
-                if (IR.sel === id) keepFocus(renderOverview);
-            }
-            const d = IR.sel === id && P().drafts[ui.out];
-            if (d && d.stale && !d.edited && !ui.building) build(ui.out, false);
-        }, 900);
+    // The Overview bullets, rewritten on request
+    async function rebuildOverview() {
+        const id = IR.sel, p = P();
+        if (!p || p.deidentified || ui.refreshing) return;
+        ui.refreshing = true; keepFocus(renderOverview);
+        try {
+            const d = await call('/patients/' + id + '/overview', 'POST', { today: today() });
+            if (IR.sel === id) { P().overview = d.patient.overview; refreshRows(); }
+        } catch (e) { flash('irFlash0', 'The Overview could not be rebuilt: ' + e.message, true); }
+        ui.refreshing = false;
+        if (IR.sel === id) keepFocus(renderOverview);
     }
     // Re-render a card without losing the caret in one of its inputs
     function keepFocus(render) {
@@ -433,7 +452,7 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
     }
     function applyPatient(patient) {
         IR.patient = patient; IR.sel = patient.id;
-        renderPlan(); renderOverview(); renderOutputs(); refreshRows(); refreshDerived();
+        renderPlan(); renderOverview(); renderOutputs(); refreshRows();
     }
     async function savePlan(body, okMsg) {
         const id = IR.sel;
@@ -486,7 +505,6 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
         if (IR.sel) await IR.openPatient(IR.sel, { touch: false });
         else await IR.ensureOpen();
         renderAll();
-        refreshDerived();
     };
     document.addEventListener('fd:ir-patient', () => { if (currentPage === 'ir-patients' && $('irPaste')) { renderRail(); } });
 
@@ -499,7 +517,7 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
             await flushSave();
             ui.filed = null; ui.menu = null; ui.showHid = false;
             try { await IR.openPatient(t.dataset.pt); } catch (err) { return flash('irFlash0', err.message, true); }
-            renderAll(); refreshDerived();
+            renderAll();
             return;
         }
         if (t.dataset.status) { if (P().status !== t.dataset.status) savePlan({ status: t.dataset.status, via: 'status_button' }); return; }
@@ -533,7 +551,9 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
         const a = t.dataset.act;
         if (a === 'file') return fileIt();
         if (a === 'showhid') { ui.showHid = !ui.showHid; return renderOverview(); }
-        if (a === 'regen') { clearTimeout(saveTimer); saveFn = null; return build(ui.out, true); }
+        if (a === 'regen') { clearTimeout(saveTimer); saveFn = null; return build(ui.out); }
+        if (a === 'build') { await flushSave(); return build(ui.out); }
+        if (a === 'rebuild-overview') return rebuildOverview();
     });
     host.addEventListener('input', e => {
         const t = e.target;

@@ -699,16 +699,16 @@ module.exports = function mountIrWorkspace(app, deps) {
   });
   const loadDraft = (id, key) => db.one(`select * from ir_note_drafts where patient_id = $1 and doc_key = $2`, [id, key]);
 
-  // Build (or rebuild) one output from the filed data and the plan, through
-  // the template engine. An edited draft is returned as it stands unless the
-  // caller asks to rebuild.
+  // Build one output from the filed data and the plan, through the template
+  // engine. A draft that exists is returned as it stands — stale or edited —
+  // unless the caller asks to rebuild: nothing is rewritten on its own.
   router.post('/patients/:id/outputs/:key', route('note build', async (req, res) => {
     const key = req.params.key;
     if (!S.OUTPUT_KEYS.includes(key)) throw notFound('Unknown output');
     const o = await openPatient(req.params.id);
     const existing = await loadDraft(o.row.id, key);
     const rebuild = !!(req.body && req.body.rebuild);
-    if (existing && !rebuild && (existing.edited || !existing.stale)) return res.json({ draft: draftOut(existing, S.openMap(existing)), built: false });
+    if (existing && !rebuild) return res.json({ draft: draftOut(existing, S.openMap(existing)), built: false });
     if (o.row.scrubbed) {
       if (existing) return res.json({ draft: draftOut(existing, null), built: false });
       throw bad('This patient has been de-identified.');

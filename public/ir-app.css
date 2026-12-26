@@ -169,3 +169,8 @@
 .irw .case .refl label { font-size: 11.5px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
 .irw .case textarea { min-height: 64px; resize: vertical; background: #1c1c1c; width: 100%; box-sizing: border-box; }
 @media (max-width: 760px) { .irw .case .refl { grid-template-columns: 1fr; } }
+
+/* ---- Rebuild buttons and the "Out of date" badge ---- */
+.irw .badge-stale { font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--amber); border: 1px solid #5a4a20; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+.irw .ghost.sm { padding: 3px 9px; font-size: 11.5px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.irw .head .ghost.sm { margin-left: 4px; }

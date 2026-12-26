@@ -23,6 +23,9 @@ IR consult for G tube placement, requested by Dr. Ramaswamy. ACC# 99887766
 INR 1.2 on 12/24/2026. Patient lacks capacity; daughter Karen Whitlock 555-201-8890 consents.`;
 
 const leaks = text => IDS.filter(id => String(text).includes(id));
+// Any full calendar date or timestamp, in either shape ('2026-12' alone is a month and is allowed)
+const fullDates = text => String(text).match(/(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)|(?<!\d)\d{1,2}\/\d{1,2}\/\d{2,4}(?!\d)/g) || [];
+assert.deepEqual(fullDates('{"at":"2026-12-26T14:03:00+00","m":"2026-12","d":"12/29/2026"}'), ['2026-12-26', '12/29/2026']);
 const first = (text, re) => (re.exec(text) || [])[1] || '';
 
 test('IR workspace', { skip: harness.skip }, async t => {
@@ -79,6 +82,8 @@ test('IR workspace', { skip: harness.skip }, async t => {
     for (const table of IR_TABLES) all += (await h.db.many(`select row_to_json(x)::text as j from ${table} x`)).map(r => r.j).join('\n');
     return all;
   }
+  // What must never be readable in a patient table: an identifier, or a full date
+  const restLeaks = async () => { const all = await atRest(); return [...leaks(all), ...fullDates(all)]; };
   const noLeaksToModels = (m, what) => {
     const calls = h.since(m);
     assert.ok(calls.length > 0, `${what}: a model was called`);
@@ -137,18 +142,24 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.ok(r.body.filed.changes.some(c => c.startsWith('Procedure: G tube')));
 
     // At rest: tokens and ciphertext only
-    assert.deepEqual(leaks(await atRest()), []);
+    assert.deepEqual(await restLeaks(), []);
     const row = await h.db.one(`select * from ir_patients where id = $1`, [pid]);
     assert.ok(row.ident_ct && row.ident_iv && row.ident_tag && row.map_ct);
     assert.equal(row.key_version, 1);
     assert.equal(row.mrn_hash, irstore.mrnHash('48213377'));
     assert.equal(row.name_hash, irstore.nameHash('Whitlock'));
     assert.deepEqual(irstore.decryptJson(row.ident_ct, row.ident_iv, row.ident_tag),
-      { name: { last: 'Whitlock', first: 'Marian' }, mrn: '48213377', dob: '04/02/1948', sex: 'female', accession: '' });
+      { name: { last: 'Whitlock', first: 'Marian' }, mrn: '48213377', dob: '04/02/1948', sex: 'female', accession: '', consulted: TODAY });
+    // The consult date is in that blob; the row itself keeps the month and no timestamp
+    assert.equal(row.consult_month, '2026-12');
+    assert.deepEqual(Object.keys(row).filter(k => /_at$|date/.test(k)), []);
     const input = await h.db.one(`select * from ir_inputs where patient_id = $1`, [pid]);
     assert.match(input.text_redacted, /\[MRN_\d+\]/);
     assert.equal(irstore.restore(input.text_redacted, irstore.openMap(input)), PASTE_HP);   // round trip through encrypt/decrypt
     assert.equal(input.id_counts.MRN, 1);
+    assert.equal(input.month, '2026-12');
+    assert.match(irstore.openExtra(input).at, /^\d{4}-\d{2}-\d{2}T/);                        // the filing time, only through the key
+    assert.match(r.body.patient.sources[0].at, /^\d{4}-\d{2}-\d{2}T/);
 
     // A paste with the same MRN goes to this patient even though another is "open"
     const other = await h.api('POST /api/ir/file', { text: 'Patient: Delacroix, Jean MRN: 70551234\nIR consult. 61 yo.', today: TODAY });
@@ -178,9 +189,13 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.equal(p.facts.plan.date, '12/29/2026');
     assert.equal(p.sedation, 'Minimal');
     assert.equal(p.attending, 'Okafor');
-    assert.deepEqual(leaks(await atRest()), []);
+    assert.deepEqual(await restLeaks(), []);
     const events = await h.db.many(`select status, procedure_key, day_offset, via from ir_plan_events where patient_id = $1 order by id`, [pid]);
     assert.deepEqual(events[events.length - 1], { status: 'ready', procedure_key: 'gtube', day_offset: 3, via: 'paste' });
+    const ev = await h.db.one(`select * from ir_plan_events where patient_id = $1 order by id desc limit 1`, [pid]);
+    assert.equal(ev.month, '2026-12');
+    assert.match(irstore.openAt(ev), /^\d{4}-\d{2}-\d{2}T/);
+    assert.equal(ev.created_at, undefined);
   });
 
   await t.test('procedures: ranked by use, typing filters, a custom one persists with nothing assumed', async () => {
@@ -235,7 +250,7 @@ test('IR workspace', { skip: harness.skip }, async t => {
     await h.api('PUT /api/ir/patients/' + pid + '/overview-feedback', { hash: bullets[0].hash, read: true });
     const note = await h.api('POST /api/ir/patients/' + pid + '/notes', { text: 'Call Karen Whitlock 555-201-8890 before 5' });
     assert.equal(note.body.note.text, 'Call Karen Whitlock 555-201-8890 before 5');
-    assert.deepEqual(leaks(await atRest()), []);
+    assert.deepEqual(await restLeaks(), []);
 
     // Reload: everything is where it was left
     const p = (await h.api('GET /api/ir/patients/' + pid)).body.patient;
@@ -269,7 +284,7 @@ test('IR workspace', { skip: harness.skip }, async t => {
       // The attending on file is named in the instruction, never in the model payload
       assert.ok(!/Okafor/.test(calls[0].message));
     }
-    assert.deepEqual(leaks(await atRest()), []);
+    assert.deepEqual(await restLeaks(), []);
     // A second click shows the stored draft without another model call
     const m = h.mark();
     const again = await h.api('POST /api/ir/patients/' + pid + '/outputs/consult', { today: TODAY });
@@ -289,7 +304,7 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.deepEqual(versions.map(v => [v.version, v.event, v.lines_changed]), [[1, 'copied', 0], [2, 'copied', 1]]);
     assert.equal(irstore.restore(versions[1].text_redacted, irstore.openMap(versions[1])), edited);
     assert.deepEqual(leaks(versions[1].text_redacted), []);
-    assert.deepEqual(leaks(await atRest()), []);
+    assert.deepEqual(await restLeaks(), []);
 
     // The edit survives a reload and a change of plan; the untouched ones go stale
     await h.api('PUT /api/ir/patients/' + pid, { consented: true, today: TODAY });
@@ -325,7 +340,7 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.deepEqual(thread.map(x => [x.role, x.content]), [['user', question], ['assistant', 'Whitlock, Marian is scheduled for Tue 12/29/2026. Consent is still needed.']]);
     const storedAnswer = await h.db.one(`select content_redacted from ir_chat_messages where patient_id = $1 and role = 'assistant'`, [pid]);
     assert.match(storedAnswer.content_redacted, /^\[NAME_\d+\] is scheduled for Tue \[DATE_\d+\]\./);   // a date token, not an offset that goes stale
-    assert.deepEqual(leaks(await atRest()), []);
+    assert.deepEqual(await restLeaks(), []);
     // The other patient's thread is its own
     const other = (await h.api('GET /api/ir/patients')).body.patients.find(x => x.id !== pid);
     assert.deepEqual((await h.api('GET /api/ir/chat?patient_id=' + other.id)).body.messages, []);
@@ -335,7 +350,7 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.match(noLeaksToModels(m2, 'chat follow-up')[0].message, /CONVERSATION SO FAR[\s\S]*RESIDENT: Is \[NAME_\d+\] \(MRN \[MRN_\d+\]\) ready\?/);
     // The dropdown order: most recently opened first, name and status on each row
     await h.api('GET /api/ir/patients/' + other.id + '?open=1');
-    const rows = (await h.api('GET /api/ir/patients')).body.patients.sort((a, b) => new Date(b.last_opened_at) - new Date(a.last_opened_at));
+    const rows = (await h.api('GET /api/ir/patients')).body.patients.sort((a, b) => b.opened - a.opened);
     assert.equal(rows[0].id, other.id);
     assert.deepEqual([rows[1].name, rows[1].status], ['Whitlock, Marian', 'ready']);
   });
@@ -382,7 +397,7 @@ test('IR workspace', { skip: harness.skip }, async t => {
       assert.match(stored[0].content_redacted, /^\[ID_\d+\]$/);
       const input = await h.db.one(`select text_redacted from ir_inputs where patient_id = $1`, [r.body.patient_id]);
       assert.match(input.text_redacted, /^\[ID_\d+\]$/);
-      assert.deepEqual(leaks(await atRest()), []);
+      assert.deepEqual(await restLeaks(), []);
     } finally { h.model.redactFails = false; }
   });
 
@@ -395,6 +410,11 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.equal(cases.length, 1);
     assert.deepEqual([cases[0].case_date, cases[0].procedure_name, cases[0].attending, cases[0].role, cases[0].source],
       ['12/29/2026', 'Percutaneous gastrostomy tube placement with image guidance', 'Okafor', 'First assistant', 'from_patient']);
+    // In the row: the month in the clear, the date only inside the encrypted blob
+    const stored = await h.db.one(`select * from ir_case_log where id = $1`, [cases[0].id]);
+    assert.equal(stored.case_month, '2026-12');
+    assert.deepEqual([stored.case_date, stored.created_at], [undefined, undefined]);
+    assert.equal(irstore.openExtra(stored).date, '12/29/2026');
     // Unticking with nothing written removes it; with a reflection it stays
     assert.equal((await h.api('PUT /api/ir/patients/' + pid, { scrubbed_in: false, today: TODAY })).body.message, 'Removed from Case log');
     await h.api('PUT /api/ir/patients/' + pid, { scrubbed_in: true, today: TODAY });
@@ -404,7 +424,8 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.equal((await h.api('PUT /api/ir/patients/' + pid, { scrubbed_in: false, today: TODAY })).body.message, 'Kept in Case log because it has notes');
     const saved = (await h.api('GET /api/ir/cases')).body;
     assert.deepEqual([saved.cases[0].role, saved.cases[0].site, saved.cases[0].went, saved.cases[0].learned], ['Primary operator', 'Main campus', went, 'Insufflate more.']);
-    assert.deepEqual(leaks(await atRest()), []);
+    assert.equal(saved.cases[0].case_date, '12/29/2026');                                   // saving reflections keeps the encrypted date
+    assert.deepEqual(await restLeaks(), []);
 
     // By hand; a new procedure typed here joins the library too
     const hand = await h.api('POST /api/ir/cases', { date: '12/20/2026', procedure: 'Renal biopsy', attending: 'Dr. Lindqvist', role: 'Observer', site: 'Main campus', today: TODAY });
@@ -413,7 +434,9 @@ test('IR workspace', { skip: harness.skip }, async t => {
     const table = (await h.api('GET /api/ir/cases')).body.table.split('\n');
     assert.equal(table[0].split('\t').length, 9);
     assert.equal(table.length, 3);
+    assert.match(table[1], /^12\/29\/2026\tPercutaneous gastrostomy/);                       // newest first, by the decrypted date
     assert.match(table[2], /^12\/20\/2026\tRenal biopsy\t/);
+    assert.equal((await h.db.one(`select case_month from ir_case_log where patient_id is null`)).case_month, '2026-12');
     assert.equal((await h.api('GET /api/ir/procedures?q=renal')).body.procedures[0].use_count, 1);
 
     // Removing a patient's case unticks "I scrubbed in", so it does not come straight back
@@ -427,7 +450,7 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.equal((await h.api('PUT /api/ir/patients/' + pid, { scrubbed_in: true, today: TODAY })).body.message, 'Added to Case log');
     const back = (await h.api('GET /api/ir/cases')).body.cases.find(c => c.patient_id === pid);
     await h.api('PUT /api/ir/cases/' + back.id, { went, learned: 'Insufflate more.' });
-    assert.deepEqual(leaks(await atRest()), []);
+    assert.deepEqual(await restLeaks(), []);
   });
 
   await t.test('template save bumps the version and keeps the one it replaced', async () => {
@@ -445,6 +468,7 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.equal(r.status, 200);
     const w = r.body;
     assert.deepEqual(leaks(JSON.stringify(w)), []);
+    assert.deepEqual(fullDates(JSON.stringify({ raw: w.raw.map(x => x.text_redacted), notes: w.notes.map(x => x.text_redacted) })), []);   // stored text: dates are tokens
     assert.deepEqual(w.patients.map(p => p.record_no), ['IR-0001', 'IR-0002', 'IR-0003']);
     assert.ok(w.raw.length >= 4 && w.raw.every(x => /^IR-\d{4}$/.test(x.record_no)));
     assert.ok(w.plans.length >= 3);
@@ -468,8 +492,20 @@ test('IR workspace', { skip: harness.skip }, async t => {
       assert.equal(chat.status, 200);
       assert.match(chat.body.messages[0].content, /^Is \[NAME_\d+\] \(MRN \[MRN_\d+\]\) ready\?/);
       assert.equal((await h.api('GET /api/ir/patients')).status, 200);
-      assert.equal((await h.api('GET /api/ir/cases')).status, 200);
+      // Dates need the key too: without it the case log and its table show the month
+      const cases = await h.api('GET /api/ir/cases');
+      assert.equal(cases.status, 200);
+      assert.deepEqual(cases.body.cases.map(c => c.case_date), ['12/2026', '12/2026']);
+      assert.deepEqual(fullDates(cases.body.table), []);
+      const book = (await h.api('GET /api/ir/workbook')).body;
+      assert.deepEqual([...book.raw, ...book.plans, ...book.notes, ...book.feedback].filter(x => x.at !== null), []);
+      assert.deepEqual(book.patients.map(x => [x.consulted, x.consult_month]), [['', '2026-12'], ['', '2026-12'], ['', '2026-12']]);
     } finally { irstore.setKey(key); }
+    const book = (await h.api('GET /api/ir/workbook')).body;
+    assert.match(book.raw[0].at, /^\d{4}-\d{2}-\d{2}T/);
+    assert.equal(book.patients[0].consulted, '12/26/2026');
+    // No encrypted column leaves in a Workbook row
+    assert.ok(!/_ct"|_iv"|_tag"/.test(JSON.stringify(book)));
     assert.equal((await h.api('GET /api/ir/patients/' + pid)).body.patient.name.display, 'Whitlock, Marian');
   });
 
@@ -496,6 +532,15 @@ test('IR workspace', { skip: harness.skip }, async t => {
       assert.ok(left.n > 0, table + ' rows kept');
       assert.equal(left.maps, 0, table + ' maps cleared');
     }
+    // Dates went with the key: the consult date, the case date and every row time. The months stay.
+    assert.deepEqual(await restLeaks(), []);
+    assert.equal((await h.db.one(`select count(at_ct)::int as n from ir_plan_events where patient_id = $1`, [pid])).n, 0);
+    const myCase = (await h.api('GET /api/ir/cases')).body.cases.find(c => c.patient_id === pid);
+    assert.deepEqual([myCase.case_date, myCase.date_known, myCase.case_month], ['12/2026', false, '2026-12']);
+    const sheets = (await h.api('GET /api/ir/workbook')).body;
+    assert.deepEqual(sheets.patients.find(x => x.record_no === 'IR-0001').consulted, '');
+    assert.ok(sheets.raw.filter(x => x.record_no === 'IR-0001').every(x => x.at === null && x.month === '2026-12'));
+    assert.ok(sheets.plans.filter(x => x.record_no === 'IR-0001').every(x => x.at === null));
     // Still renders, as tokens; and can no longer be changed or asked about
     const p = (await h.api('GET /api/ir/patients/' + pid)).body.patient;
     assert.equal(p.deidentified, true);

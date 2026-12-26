@@ -482,8 +482,17 @@ alter table ir_templates enable row level security;
 --      on that patient's rows and sets scrubbed = true. Irreversible, manual.
 --      The destructive report scrub (patternScrub + model pass) never runs
 --      on these tables.
+--   6. Dates. No patient table holds a full date or timestamp in plaintext:
+--      at most a month ('2026-12') for sorting and the Workbook. The consult
+--      date sits in the identifier blob; a case date and each row's
+--      timestamp sit in that row's encrypted blob beside the map
+--      ({m: map, at, date}); a plan event has its own at_ct/at_iv/at_tag.
+--      Dates inside stored text are tokens like any identifier. Order within
+--      a month comes from identity ids and the ir_touch_seq counter.
+--      De-identifying a patient removes these with the maps: the month stays.
 -- ============================================================
 create sequence if not exists ir_record_seq;
+create sequence if not exists ir_touch_seq;        -- orders 'most recently opened / rated' without a timestamp
 
 create table if not exists ir_patients (
   id uuid primary key default gen_random_uuid(),
@@ -498,7 +507,7 @@ create table if not exists ir_patients (
   scrubbed_in boolean not null default false,    -- "I scrubbed in"
   facts jsonb not null default '{}'::jsonb,      -- filed fields + plan date/comment, token form
   overview jsonb not null default '[]'::jsonb,   -- suggested bullets [{kind, text, hash}], token form
-  overview_at timestamptz,
+  overview_built boolean not null default false, -- the bullets have been written at least once
   overview_stale boolean not null default true,  -- filed data or plan changed since the bullets were written
   ident_ct bytea, ident_iv bytea, ident_tag bytea,
   key_version smallint not null default 1,
@@ -506,11 +515,10 @@ create table if not exists ir_patients (
   mrn_hash text,
   name_hash text,
   scrubbed boolean not null default false,       -- de-identified: ident and maps are gone
-  last_opened_at timestamptz not null default now(),   -- orders the chat's patient dropdown
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  consult_month text not null,                   -- 'YYYY-MM'; the consult date itself is in the identifier blob
+  opened_seq bigint not null default nextval('ir_touch_seq')   -- bumped when opened; orders the chat's patient dropdown
 );
-create index if not exists ir_patients_opened_idx on ir_patients (last_opened_at desc);
+create index if not exists ir_patients_opened_idx on ir_patients (opened_seq desc);
 create index if not exists ir_patients_mrn_idx on ir_patients (mrn_hash);
 create index if not exists ir_patients_name_idx on ir_patients (name_hash);
 
@@ -523,9 +531,9 @@ create table if not exists ir_inputs (
   map_ct bytea, map_iv bytea, map_tag bytea,
   id_counts jsonb not null default '{}'::jsonb,  -- counts by token type only, never matched text
   chars int not null,
-  created_at timestamptz not null default now()
+  month text not null                            -- 'YYYY-MM'; the filing time is in the encrypted blob
 );
-create index if not exists ir_inputs_patient_idx on ir_inputs (patient_id, created_at desc);
+create index if not exists ir_inputs_patient_idx on ir_inputs (patient_id, id desc);
 
 -- Status / procedure / date changes over time.
 create table if not exists ir_plan_events (
@@ -535,9 +543,10 @@ create table if not exists ir_plan_events (
   procedure_key text,
   day_offset int,                                -- procedure day relative to the day the patient was started, not a calendar date
   via text not null,                             -- paste | status_button | by_hand
-  created_at timestamptz not null default now()
+  month text not null,                           -- 'YYYY-MM'
+  at_ct bytea, at_iv bytea, at_tag bytea         -- when it changed, encrypted
 );
-create index if not exists ir_plan_events_patient_idx on ir_plan_events (patient_id, created_at desc);
+create index if not exists ir_plan_events_patient_idx on ir_plan_events (patient_id, id desc);
 
 -- Template history. ir_templates stays the live row; each save copies the
 -- previous body here so a note version can point at the template it used.
@@ -566,7 +575,6 @@ create table if not exists ir_note_drafts (
   stale boolean not null default false,          -- filed data or plan changed since it was built
   template_version int,
   model text,
-  updated_at timestamptz not null default now(),
   primary key (patient_id, doc_key)
 );
 
@@ -582,7 +590,7 @@ create table if not exists ir_note_versions (
   map_ct bytea, map_iv bytea, map_tag bytea,
   lines_changed int not null default 0,          -- lines the resident edited before copying
   lines_total int not null default 0,
-  created_at timestamptz not null default now(),
+  month text not null,                           -- 'YYYY-MM'; the copy time is in the encrypted blob
   unique (patient_id, doc_key, version)
 );
 
@@ -619,8 +627,7 @@ create table if not exists ir_overview_notes (
   patient_id uuid not null references ir_patients(id) on delete cascade,
   text_redacted text not null,
   map_ct bytea, map_iv bytea, map_tag bytea,
-  sort_order int not null default 0,
-  created_at timestamptz not null default now()
+  sort_order int not null default 0
 );
 create index if not exists ir_overview_notes_patient_idx on ir_overview_notes (patient_id, sort_order, id);
 
@@ -634,7 +641,8 @@ create table if not exists ir_overview_feedback (
   note_redacted text not null default '',        -- stored, never changes the bullet
   read boolean not null default false,           -- "Mark read" hides the bullet
   map_ct bytea, map_iv bytea, map_tag bytea,
-  updated_at timestamptz not null default now(),
+  month text not null,                           -- 'YYYY-MM' of the last change; its time is in the encrypted blob
+  touched bigint not null default nextval('ir_touch_seq'),   -- newest feedback first
   unique (patient_id, suggestion_hash)
 );
 
@@ -642,7 +650,7 @@ create table if not exists ir_overview_feedback (
 create table if not exists ir_case_log (
   id bigint generated always as identity primary key,
   patient_id uuid references ir_patients(id) on delete set null,
-  case_date date not null,
+  case_month text not null,                      -- 'YYYY-MM'; the case date itself is in the encrypted blob
   procedure_key text,
   procedure_name text not null,
   cpt text not null default '',
@@ -654,7 +662,6 @@ create table if not exists ir_case_log (
   went text not null default '',                 -- "How the case went", token form
   learned text not null default '',              -- "What I learned", token form
   map_ct bytea, map_iv bytea, map_tag bytea,
-  created_at timestamptz not null default now(),
   unique (patient_id)
 );
 
@@ -664,10 +671,9 @@ create table if not exists ir_chat_messages (
   patient_id uuid not null references ir_patients(id) on delete cascade,
   role text not null check (role in ('user', 'assistant')),
   content_redacted text not null,
-  map_ct bytea, map_iv bytea, map_tag bytea,
-  created_at timestamptz not null default now()
+  map_ct bytea, map_iv bytea, map_tag bytea
 );
-create index if not exists ir_chat_patient_idx on ir_chat_messages (patient_id, created_at, id);
+create index if not exists ir_chat_patient_idx on ir_chat_messages (patient_id, id);
 
 alter table ir_patients enable row level security;
 alter table ir_inputs enable row level security;

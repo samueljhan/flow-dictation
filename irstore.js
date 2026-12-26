@@ -12,6 +12,9 @@
 //   - "De-identify this patient" nulls the identifier blob and every map on
 //     that patient's rows. What is left is token-form text with nothing to
 //     turn it back.
+//   - No patient table holds a full date or timestamp in plaintext, only a
+//     month. The consult date is in the identifier blob; case dates and row
+//     timestamps are in the row's encrypted blob beside the map.
 //   - mrn_hash / name_hash are HMAC-SHA256(IR_KEY, normalized value): a pasted
 //     MRN finds its patient without decrypting any row.
 //
@@ -68,12 +71,25 @@ const normName = v => String(v || '').toLowerCase().replace(/[^a-z]/g, '');
 const mrnHash = v => (normMrn(v) ? hmac(normMrn(v)) : null);
 const nameHash = last => (normName(last) ? hmac(normName(last)) : null);
 
-// The three columns of a sealed map, ready for SQL parameters
-function sealMap(map) {
-  const e = encryptJson(map || {});
+// A row's encrypted blob, as the three columns ready for SQL parameters:
+// { m: token map, at?: ISO instant the row was written, date?: 'MM/DD/YYYY' }.
+// `at` and `date` ride here because no patient table holds a full date in
+// plaintext — only a month.
+function sealMap(map, extra) {
+  const e = encryptJson({ m: map || {}, ...(extra || {}) });
   return [e.ct, e.iv, e.tag];
 }
-const openMap = row => (row ? decryptJson(row.map_ct, row.map_iv, row.map_tag) : null);
+const openBlob = row => (row ? decryptJson(row.map_ct, row.map_iv, row.map_tag) : null);
+const openMap = row => { const b = openBlob(row); return b && b.m && typeof b.m === 'object' ? b.m : null; };
+// { at, date } of a row, or {} when the blob is gone or unreadable
+const openExtra = row => { const b = openBlob(row); return b ? { at: b.at || null, date: b.date || null } : {}; };
+// A timestamp on its own (rows with no map): at_ct / at_iv / at_tag
+function sealAt(at) {
+  const e = encryptJson({ at });
+  return [e.ct, e.iv, e.tag];
+}
+const openAt = row => { const b = row ? decryptJson(row.at_ct, row.at_iv, row.at_tag) : null; return (b && b.at) || null; };
+const nowIso = () => new Date().toISOString();
 
 // ============ Tokens ============
 
@@ -151,6 +167,9 @@ function todayKey(input) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 const usDate = key => (key ? `${key.slice(5, 7)}/${key.slice(8, 10)}/${key.slice(0, 4)}` : '');
+// The only date precision kept in plaintext: 'YYYY-MM' from a 'YYYY-MM-DD' key; shown as MM/YYYY
+const monthOf = key => String(key || '').slice(0, 7);
+const monthLabel = month => (month ? `${month.slice(5, 7)}/${month.slice(0, 4)}` : '');
 const addDays = (key, n) => new Date(utc(key).getTime() + n * DAY_MS).toISOString().slice(0, 10);
 // Days from today to a date in any shape the redaction tokenizes; null when it is not a full date
 function dayOffset(dateText, today) {
@@ -653,9 +672,9 @@ const caseTable = rows => ['Date\tProcedure\tCPT\tAttending\tRole\tSite\tPatient
     .map(x => String(x || '').replace(/\s+/g, ' ')).join('\t'))].join('\n');
 
 module.exports = {
-  KEY_VERSION, configured, setKey, encryptJson, decryptJson, sealMap, openMap, mrnHash, nameHash, normMrn, normName,
+  KEY_VERSION, configured, setKey, encryptJson, decryptJson, sealMap, openMap, openExtra, sealAt, openAt, nowIso, mrnHash, nameHash, normMrn, normName,
   rebase, pruneMap, restore, retoken, tokenCounts, wholeToken, mapStrings,
-  todayKey, usDate, addDays, dayOffset, offsetLabel, expandOffsets, resolvePlanDate, dateKeyLines,
+  todayKey, usDate, monthOf, monthLabel, addDays, dayOffset, offsetLabel, expandOffsets, resolvePlanDate, dateKeyLines,
   STATUSES, STATUS_LABEL, SEDATIONS, ROLES, OUTPUTS, OUTPUT_KEYS, SLOT_KEYS, SLOT_LABEL, TBD_PROC,
   procActive, emptyFacts, normFacts, customProcedure, rankProcedures, findProcedure,
   planLines, planShort, readinessLines, referenceText, patientBlock, procedureWording,

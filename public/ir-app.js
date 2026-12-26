@@ -34,14 +34,14 @@
         if (IR.sel && !IR.patients.some(p => p.id === IR.sel)) { IR.sel = null; IR.patient = null; }
         return IR.patients;
     }
-    const byOpened = () => [...IR.patients].sort((a, b) => new Date(b.last_opened_at) - new Date(a.last_opened_at));
+    const byOpened = () => [...IR.patients].sort((a, b) => b.opened - a.opened);
     // Open a patient everywhere at once: the Patients tab, the chat, the rail
     async function openPatient(id, { touch = true } = {}) {
         const d = await call('/patients/' + encodeURIComponent(id) + (touch ? '?open=1' : ''));
         IR.sel = d.patient.id;
         IR.patient = d.patient;
         const row = IR.patients.find(p => p.id === IR.sel);
-        if (row && touch) row.last_opened_at = d.patient.last_opened_at;
+        if (row && touch) row.opened = d.patient.opened;
         document.dispatchEvent(new CustomEvent('fd:ir-patient'));
         return d.patient;
     }
@@ -56,7 +56,11 @@
         const no = () => showToast('Copying was blocked. Select the text and copy it.', 3000);
         try { navigator.clipboard.writeText(text).then(() => showToast(done, 1300), no); } catch (e) { no(); }
     }
-    Object.assign(IR, { call, ensureBoot, loadPatients, openPatient, ensureOpen, byOpened, copyText, today, STATUS, ORDER, sClass, esc, $ });
+    // A stored time is readable only through the key. When the server could
+    // not decrypt it (de-identified patient), the month is all there is.
+    const monthLabel = m => (m ? m.slice(5, 7) + '/' + m.slice(0, 4) : '');
+    const whenText = (at, month, opts) => (at ? new Date(at).toLocaleString(undefined, opts || { month: '2-digit', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : monthLabel(month));
+    Object.assign(IR, { monthLabel, whenText, call, ensureBoot, loadPatients, openPatient, ensureOpen, byOpened, copyText, today, STATUS, ORDER, sClass, esc, $ });
 
     // Draw whichever IR tab is showing. A storage problem (no IR_KEY) is said
     // once, in place, instead of leaving an empty page.
@@ -264,7 +268,7 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
       <dt>Blood thinners</dt><dd>${esc(f.meds.join(', ') || 'None on file')}</dd>
       <dt>Consent</dt><dd>${esc(consent)}</dd>
       <dt>Exam source</dt><dd>${esc(f.exam.source === 'mine' ? 'My exam' : f.exam.source ? 'From a pasted note' : 'None')}</dd></dl>
-    ${p.sources.map(s => `<div class="src"><span>${esc(s.label)}</span><span>${esc(new Date(s.created_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))} · ${Number(s.chars).toLocaleString()} chars</span></div>`).join('')}
+    ${p.sources.map(s => `<div class="src"><span>${esc(s.label)}</span><span>${esc(IR.whenText(s.at, s.month, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))} · ${Number(s.chars).toLocaleString()} chars</span></div>`).join('')}
   </details>
 </div>`;
     }
@@ -388,7 +392,7 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
         let copied = true;
         try { await navigator.clipboard.writeText(text); } catch (e) { copied = false; }
         try {
-            await call('/patients/' + id + '/outputs/' + key + '/copy', 'POST', { text });
+            await call('/patients/' + id + '/outputs/' + key + '/copy', 'POST', { text, today: today() });
             flash('irFlash', copied ? outName(key) + ' copied' : 'Copying was blocked. Select the text and copy it.', !copied);
         } catch (e) { flash('irFlash', (copied ? 'Copied, but the version was not stored: ' : 'Not copied: ') + e.message, true); }
     }
@@ -465,7 +469,7 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
     async function feedback(hash, body) {
         const id = IR.sel;
         try {
-            const d = await call('/patients/' + id + '/overview-feedback', 'PUT', { hash, ...body });
+            const d = await call('/patients/' + id + '/overview-feedback', 'PUT', { hash, today: today(), ...body });
             if (IR.sel !== id) return;
             const b = P().overview.bullets.find(x => x.hash === hash);
             if (b) Object.assign(b, { rating: d.feedback.rating, note: d.feedback.note, read: d.feedback.read });
@@ -870,7 +874,7 @@ ${cases.map(c => `<div class="case" data-case="${c.id}">
     const SHEETS = [['raw', 'Raw inputs'], ['patients', 'Patients'], ['plans', 'Plan history'], ['notes', 'Note versions'], ['feedback', 'Feedback'],
         ['procs', 'Procedures'], ['templates', 'Templates'], ['reference', 'Guideline reference']];
     let sheet = 'raw', book = null, confirming = null;
-    const when = t => new Date(t).toLocaleString(undefined, { month: '2-digit', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const when = r => IR.whenText(r.at, r.month);
     const mono = text => '<div class="mono" style="margin:0;max-height:90px">' + esc(text) + '</div>';
     const pill = s => '<span class="pill ' + sClass(s) + '">' + STATUS[s] + '</span>';
     const idCounts = c => Object.entries(c || {}).map(([k, n]) => n + ' ' + k.toLowerCase()).join(', ');
@@ -878,27 +882,27 @@ ${cases.map(c => `<div class="case" data-case="${c.id}">
     function body() {
         const B = book;
         if (sheet === 'raw') return tbl(['Filed', 'Record', 'Slot', 'Chars', 'Identifiers replaced', 'Stored text (de-identified)'],
-            B.raw.map(r => [esc(when(r.created_at)), esc(r.record_no), esc(r.slot), Number(r.chars).toLocaleString(), esc(idCounts(r.id_counts)), mono(r.text_redacted)]),
+            B.raw.map(r => [esc(when(r)), esc(r.record_no), esc(r.slot), Number(r.chars).toLocaleString(), esc(idCounts(r.id_counts)), mono(r.text_redacted)]),
             'Nothing filed yet. Every paste is stored here as the model received it.');
         if (sheet === 'patients') return tbl(['Record', 'Consulted', 'Service', 'Procedure', 'Bleeding risk', 'Status', 'Complete', 'Scrubbed', 'Sources', 'Open items', ''],
-            B.patients.map(p => [esc(p.record_no), esc(new Date(p.created_at).toLocaleDateString()), esc(p.service), esc(p.procedure), esc(p.bleeding_risk), pill(p.status),
+            B.patients.map(p => [esc(p.record_no), esc(p.consulted || IR.monthLabel(p.consult_month)), esc(p.service), esc(p.procedure), esc(p.bleeding_risk), pill(p.status),
                 p.complete ? 'Yes' : '', p.scrubbed_in ? 'Yes' : '', p.sources, p.open_items,
                 p.deidentified ? '<span class="pill deid">De-identified</span>' : '<button class="ghost" data-deid="' + esc(p.id) + '" data-rec="' + esc(p.record_no) + '">De-identify this patient</button>']),
             'No patients yet.') +
             (confirming ? `<div class="banner warn" id="irDeidBox" style="margin-top:12px">
 <b>De-identify ${esc(confirming.rec)}?</b> This removes the stored name, MRN, date of birth and accession number for this patient, and the key to every identifier in their pastes, notes, Overview, chat and case log. The text stays, with tokens such as [NAME_1] where the identifiers were. Nothing else is deleted. <b>This cannot be undone.</b>
 <div class="actions" style="margin-top:10px"><label style="font-size:12.5px">Type ${esc(confirming.rec)} to confirm <input id="irDeidInput" autocomplete="off" style="width:110px;margin-left:6px"></label><button class="ghost danger" data-act="deid-go">De-identify</button><button class="ghost" data-act="deid-cancel">Cancel</button><span class="flash err" id="irDeidFlash"></span></div></div>` : '') +
-            '<p class="note-sm">Names, MRNs and phone numbers are not in this sheet. Each patient’s identifiers are kept once, encrypted, and are never sent to a model; this sheet shows the record number instead.</p>';
+            '<p class="note-sm">Names, MRNs and phone numbers are not in this sheet. Each patient’s identifiers are kept once, encrypted, and are never sent to a model; this sheet shows the record number instead. Dates are stored encrypted too, with only the month kept in the clear, so a de-identified patient shows a month where a date was.</p>';
         if (sheet === 'plans') return tbl(['When', 'Record', 'Status', 'Procedure', 'Procedure day', 'Changed by'],
-            B.plans.map(r => [esc(when(r.created_at)), esc(r.record_no), pill(r.status), esc(r.procedure),
+            B.plans.map(r => [esc(when(r)), esc(r.record_no), pill(r.status), esc(r.procedure),
                 r.day_offset === null ? '' : 'day ' + (r.day_offset >= 0 ? '+' : '') + r.day_offset, esc({ paste: 'paste', status_button: 'status button', by_hand: 'by hand' }[r.via] || r.via)]),
-            'No plan changes yet.') + '<p class="note-sm">The procedure day is counted from the day the patient was started, so no calendar date is kept here.</p>';
+            'No plan changes yet.') + '<p class="note-sm">The procedure day is counted from the consult date, so no calendar date is kept here.</p>';
         if (sheet === 'notes') return tbl(['When', 'Record', 'Document', 'Version', 'Event', 'Template', 'Lines you changed', 'Stored text (de-identified)'],
-            B.notes.map(r => [esc(when(r.created_at)), esc(r.record_no), esc(r.doc), r.version, esc(r.event === 'copied' ? 'Copied' : r.event), r.template_version ? 'v' + r.template_version : '',
+            B.notes.map(r => [esc(when(r)), esc(r.record_no), esc(r.doc), r.version, esc(r.event === 'copied' ? 'Copied' : r.event), r.template_version ? 'v' + r.template_version : '',
                 r.lines_changed + ' of ' + r.lines_total, mono(r.text_redacted)]),
             'No versions yet. A version is stored each time you copy a note.');
         if (sheet === 'feedback') return tbl(['When', 'Record', 'Kind', 'Suggestion (de-identified)', 'Rating', 'Your note', 'Read'],
-            B.feedback.map(r => [esc(when(r.updated_at)), esc(r.record_no), esc({ red_flag: 'Red flag', need: 'Need', pending: 'Pending' }[r.kind] || r.kind), esc(r.suggestion_redacted),
+            B.feedback.map(r => [esc(when(r)), esc(r.record_no), esc({ red_flag: 'Red flag', need: 'Need', pending: 'Pending' }[r.kind] || r.kind), esc(r.suggestion_redacted),
                 r.rating === 'up' ? '👍 Useful' : r.rating === 'down' ? '👎 Not useful' : '', esc(r.note_redacted), r.read ? 'Yes' : '']),
             'Nothing yet. Open the … on any suggested bullet in a patient’s Overview.') +
             '<p class="note-sm">Recent ratings and notes are fed back into the prompt that writes the Overview, so bullets you keep marking “Not useful” stop appearing.</p>';

@@ -136,7 +136,17 @@ module.exports = function mountIrWorkspace(app, deps) {
     return red.ok ? red.texts.t : S.wholeToken(t, state);
   }
   const savePatientMap = (client, id, map) =>
-    client.query(`update ir_patients set map_ct = $2, map_iv = $3, map_tag = $4, updated_at = now() where id = $1`, [id, ...S.sealMap(map)]);
+    client.query(`update ir_patients set map_ct = $2, map_iv = $3, map_tag = $4 where id = $1`, [id, ...S.sealMap(map)]);
+  // One row of plan history. The procedure day is kept as an offset from the
+  // consult date (no calendar date), the time it changed encrypted, the month in the clear.
+  function planEvent(client, patientId, status, procedureKey, dateToken, map, consulted, via, today) {
+    const date = dateToken ? S.restore(dateToken, map) : '';
+    const off = date && consulted ? S.dayOffset(date, consulted) : null;
+    return client.query(
+      `insert into ir_plan_events (patient_id, status, procedure_key, day_offset, via, month, at_ct, at_iv, at_tag)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [patientId, status, procedureKey, off, via, S.monthOf(today), ...S.sealAt(S.nowIso())]);
+  }
   // Filed data or the plan moved: the Overview and every built note are out of date
   const markStale = (client, id) => Promise.all([
     client.query(`update ir_patients set overview_stale = true where id = $1`, [id]),
@@ -161,14 +171,14 @@ module.exports = function mountIrWorkspace(app, deps) {
 
   // The full patient for the Patients tab, everything restored for the screen
   async function patientDetail(id, { touch = false } = {}) {
-    if (touch && UUID_RE.test(String(id || ''))) await db.query(`update ir_patients set last_opened_at = now() where id = $1`, [id]);
+    if (touch && UUID_RE.test(String(id || ''))) await db.query(`update ir_patients set opened_seq = nextval('ir_touch_seq') where id = $1`, [id]);
     const o = await openPatient(id);
     const [procedures, { ref }, inputs, notes, feedback, drafts] = await Promise.all([
       loadProcedures(), loadReference(),
-      db.many(`select id, slot, chars, created_at from ir_inputs where patient_id = $1 order by created_at desc, id desc`, [id]),
+      db.many(`select id, slot, chars, month, map_ct, map_iv, map_tag from ir_inputs where patient_id = $1 order by id desc`, [id]),
       db.many(`select id, text_redacted, map_ct, map_iv, map_tag from ir_overview_notes where patient_id = $1 order by sort_order, id`, [id]),
       db.many(`select suggestion_hash, rating, note_redacted, read, map_ct, map_iv, map_tag from ir_overview_feedback where patient_id = $1`, [id]),
-      db.many(`select doc_key, text_redacted, to_confirm, map_ct, map_iv, map_tag, edited, stale, updated_at, model from ir_note_drafts where patient_id = $1`, [id])
+      db.many(`select doc_key, text_redacted, to_confirm, map_ct, map_iv, map_tag, edited, stale, model from ir_note_drafts where patient_id = $1`, [id])
     ]);
     const proc = procOf(procedures, o.row.procedure_key);
     const facts = S.mapStrings(o.facts, t => S.restore(t, o.map));
@@ -177,7 +187,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     for (const d of drafts) {
       const map = S.openMap(d);
       draftView[d.doc_key] = {
-        text: S.restore(d.text_redacted, map), edited: d.edited, stale: d.stale, updated_at: d.updated_at,
+        text: S.restore(d.text_redacted, map), edited: d.edited, stale: d.stale,
         to_confirm: (d.to_confirm || []).map(t => S.restore(t, map)), model_name: modelDisplayName(d.model)
       };
     }
@@ -191,10 +201,11 @@ module.exports = function mountIrWorkspace(app, deps) {
         // A custom procedure with nothing set yet: the UI says so instead of guessing
         no_reference: !!proc.custom && !proc.bleeding_risk && !Object.keys(proc.consent || {}).length },
       facts,
-      sources: inputs.map(i => ({ id: i.id, slot: i.slot, label: S.SLOT_LABEL[i.slot] || i.slot, chars: i.chars, created_at: i.created_at })),
+      // `at` is the filing time, readable only through the key; the month is all that is stored in the clear
+      sources: inputs.map(i => ({ id: i.id, slot: i.slot, label: S.SLOT_LABEL[i.slot] || i.slot, chars: i.chars, at: (o.row.scrubbed ? null : S.openExtra(i).at) || null, month: i.month })),
       overview: {
         summary: blurbCurrent(draftView.blurb) ? draftView.blurb.text : ruleBlurb(o, proc, ref),
-        stale: o.row.overview_stale, generated_at: o.row.overview_at,
+        stale: o.row.overview_stale, built: o.row.overview_built,
         bullets: (o.row.overview || []).map(b => {
           const f = fb[b.hash];
           return { hash: b.hash, kind: b.kind, text: S.restore(b.text, o.map),
@@ -203,14 +214,14 @@ module.exports = function mountIrWorkspace(app, deps) {
         notes: notes.map(n => ({ id: n.id, text: S.restore(n.text_redacted, S.openMap(n)) }))
       },
       drafts: draftView,
-      created_at: o.row.created_at, last_opened_at: o.row.last_opened_at
+      consulted: (o.ident && o.ident.consulted) || '', consult_month: o.row.consult_month, opened: Number(o.row.opened_seq)
     };
   }
 
   // Rail, List and the chat's dropdown: one light row per patient
   async function patientRows() {
     const [rows, procedures, { ref }, blurbs, reads] = await Promise.all([
-      db.many(`select * from ir_patients order by created_at`),
+      db.many(`select * from ir_patients order by length(record_no), record_no`),
       loadProcedures(), loadReference(),
       db.many(`select patient_id, text_redacted, map_ct, map_iv, map_tag from ir_note_drafts where doc_key = 'blurb' and (not stale or edited)`),
       db.many(`select patient_id, suggestion_hash from ir_overview_feedback where read`)
@@ -229,7 +240,7 @@ module.exports = function mountIrWorkspace(app, deps) {
         procedure: proc.short_name, loc: S.restore(o.facts.loc, o.map) || '',
         flags: open.filter(x => x.kind === 'red_flag').length, needed: open.filter(x => x.kind === 'need').length,
         blurb: b ? S.restore(b.text_redacted, S.openMap(b)) : ruleBlurb(o, proc, ref),
-        last_opened_at: row.last_opened_at, created_at: row.created_at
+        opened: Number(row.opened_seq)
       };
     });
   }
@@ -441,7 +452,8 @@ module.exports = function mountIrWorkspace(app, deps) {
       mrn: identBefore.mrn || mrn || '',
       dob: identBefore.dob || rawOf(ex.patient.dob) || '',
       sex: identBefore.sex || ex.patient.sex || facts.sex || '',
-      accession: identBefore.accession || rawOf(ex.patient.accession) || ''
+      accession: identBefore.accession || rawOf(ex.patient.accession) || '',
+      consulted: identBefore.consulted || today          // the consult date; only its month is stored in the clear
     };
     for (const k of ['dob', 'accession']) if (/[\[\]]/.test(ident[k])) ident[k] = identBefore[k] || '';
     const sealedIdent = S.encryptJson(ident);
@@ -456,26 +468,20 @@ module.exports = function mountIrWorkspace(app, deps) {
         await client.query(
           `update ir_patients set status = $2, outpatient = $3, procedure_key = $4, sedation = $5, attending = $6, consented = $7,
                   facts = $8::jsonb, ident_ct = $9, ident_iv = $10, ident_tag = $11, map_ct = $12, map_iv = $13, map_tag = $14,
-                  mrn_hash = $15, name_hash = $16, overview_stale = true, last_opened_at = now(), updated_at = now()
+                  mrn_hash = $15, name_hash = $16, overview_stale = true, opened_seq = nextval('ir_touch_seq')
             where id = $1`, [pid, ...cols]);
       } else {
         pid = (await client.query(
           `insert into ir_patients (record_no, status, outpatient, procedure_key, sedation, attending, consented, facts,
-                  ident_ct, ident_iv, ident_tag, map_ct, map_iv, map_tag, mrn_hash, name_hash, key_version)
-           values ('IR-' || lpad(nextval('ir_record_seq')::text, 4, '0'), $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-           returning id`, [...cols, S.KEY_VERSION])).rows[0].id;
+                  ident_ct, ident_iv, ident_tag, map_ct, map_iv, map_tag, mrn_hash, name_hash, key_version, consult_month)
+           values ('IR-' || lpad(nextval('ir_record_seq')::text, 4, '0'), $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+           returning id`, [...cols, S.KEY_VERSION, S.monthOf(ident.consulted)])).rows[0].id;
       }
       await client.query(
-        `insert into ir_inputs (patient_id, slot, text_redacted, map_ct, map_iv, map_tag, id_counts, chars)
-         values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
-        [pid, ex.slot, stored, ...S.sealMap(S.pruneMap(stored, state.map)), JSON.stringify(S.tokenCounts(red.texts.paste)), text.length]);
-      if (planMoved || isNew) {
-        const created = target ? target.row.created_at : new Date();
-        const off = facts.plan.date ? S.dayOffset(S.restore(facts.plan.date, state.map), new Date(created).toISOString().slice(0, 10)) : null;
-        await client.query(
-          `insert into ir_plan_events (patient_id, status, procedure_key, day_offset, via) values ($1, $2, $3, $4, 'paste')`,
-          [pid, plan.status, plan.procedure_key, off]);
-      }
+        `insert into ir_inputs (patient_id, slot, text_redacted, map_ct, map_iv, map_tag, id_counts, chars, month)
+         values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
+        [pid, ex.slot, stored, ...S.sealMap(S.pruneMap(stored, state.map), { at: S.nowIso() }), JSON.stringify(S.tokenCounts(red.texts.paste)), text.length, S.monthOf(today)]);
+      if (planMoved || isNew) await planEvent(client, pid, plan.status, plan.procedure_key, facts.plan.date, state.map, ident.consulted, 'paste', today);
       await client.query(`update ir_note_drafts set stale = true where patient_id = $1`, [pid]);
       return pid;
     });
@@ -509,11 +515,12 @@ module.exports = function mountIrWorkspace(app, deps) {
       const proc = procOf(procedures, o.row.procedure_key);
       const dateKey = ir.dateKey(S.restore(o.facts.plan.date, o.map) || '') || today;
       const last = await db.one(`select site from ir_case_log where site <> '' order by id desc limit 1`);
+      // The case date goes into the row's encrypted blob; only its month is stored in the clear
       await db.query(
-        `insert into ir_case_log (patient_id, case_date, procedure_key, procedure_name, cpt, attending, site, patient_type, source)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, 'from_patient') on conflict (patient_id) do nothing`,
-        [patientId, dateKey, proc.key, proc.key ? proc.name : 'Procedure not set', proc.suggested_cpt || '', o.row.attending || '',
-         last ? last.site : '', Number(o.facts.age) < 18 && o.facts.age !== '' ? 'Pediatric' : 'Adult']);
+        `insert into ir_case_log (patient_id, case_month, procedure_key, procedure_name, cpt, attending, site, patient_type, source, map_ct, map_iv, map_tag)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, 'from_patient', $9, $10, $11) on conflict (patient_id) do nothing`,
+        [patientId, S.monthOf(dateKey), proc.key, proc.key ? proc.name : 'Procedure not set', proc.suggested_cpt || '', o.row.attending || '',
+         last ? last.site : '', Number(o.facts.age) < 18 && o.facts.age !== '' ? 'Pediatric' : 'Adult', ...S.sealMap({}, { date: S.usDate(dateKey) })]);
       await bumpProcedure(proc.key);
       return 'Added to Case log';
     }
@@ -570,16 +577,11 @@ module.exports = function mountIrWorkspace(app, deps) {
     await db.tx(async client => {
       await client.query(
         `update ir_patients set status = $2, outpatient = $3, procedure_key = $4, sedation = $5, attending = $6, consented = $7,
-                complete = $8, scrubbed_in = $9, facts = $10::jsonb, map_ct = $11, map_iv = $12, map_tag = $13, updated_at = now()
+                complete = $8, scrubbed_in = $9, facts = $10::jsonb, map_ct = $11, map_iv = $12, map_tag = $13
           where id = $1`,
         [o.row.id, next.status, next.outpatient, next.procedure_key, next.sedation, next.attending, next.consented,
          next.complete, next.scrubbed_in, JSON.stringify(facts), ...S.sealMap(state.map)]);
-      if (planMoved) {
-        const off = facts.plan.date ? S.dayOffset(S.restore(facts.plan.date, state.map), new Date(o.row.created_at).toISOString().slice(0, 10)) : null;
-        await client.query(
-          `insert into ir_plan_events (patient_id, status, procedure_key, day_offset, via) values ($1, $2, $3, $4, $5)`,
-          [o.row.id, next.status, next.procedure_key, off, via]);
-      }
+      if (planMoved) await planEvent(client, o.row.id, next.status, next.procedure_key, facts.plan.date, state.map, o.ident && o.ident.consulted, via, today);
       await markStale(client, o.row.id);
     });
     if (procChanged) await bumpProcedure(next.procedure_key);
@@ -594,7 +596,7 @@ module.exports = function mountIrWorkspace(app, deps) {
   async function recentFeedback(state) {
     const rows = await db.many(
       `select rating, suggestion_redacted, note_redacted, map_ct, map_iv, map_tag from ir_overview_feedback
-        where rating is not null order by updated_at desc limit 24`);
+        where rating is not null order by touched desc limit 24`);
     return rows.map(r => {
       const map = S.openMap(r);
       return { rating: r.rating, text: S.rebase(r.suggestion_redacted, map, state), note: S.rebase(r.note_redacted, map, state) };
@@ -619,7 +621,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     // missed, so each is sealed whole (still readable on screen)
     if (!red.ok) bullets = bullets.map(b => ({ ...b, text: S.wholeToken(S.restore(b.text, state.map), state) }));
     await db.query(
-      `update ir_patients set overview = $2::jsonb, overview_at = now(), overview_stale = false,
+      `update ir_patients set overview = $2::jsonb, overview_built = true, overview_stale = false,
               map_ct = $3, map_iv = $4, map_tag = $5 where id = $1`,
       [o.row.id, JSON.stringify(bullets), ...S.sealMap(state.map)]);
     res.json({ patient: await patientDetail(o.row.id) });
@@ -642,13 +644,15 @@ module.exports = function mountIrWorkspace(app, deps) {
     let note = existing ? S.rebase(existing.note_redacted, S.openMap(existing), state) : '';
     if (b.note !== undefined) note = await sealText(clean(b.note, MAX_SHORT_CHARS), state);
     await db.query(
-      `insert into ir_overview_feedback (patient_id, kind, suggestion_redacted, suggestion_hash, rating, note_redacted, read, map_ct, map_iv, map_tag)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      `insert into ir_overview_feedback (patient_id, kind, suggestion_redacted, suggestion_hash, rating, note_redacted, read, map_ct, map_iv, map_tag, month)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        on conflict (patient_id, suggestion_hash) do update set
          kind = excluded.kind, suggestion_redacted = excluded.suggestion_redacted, rating = excluded.rating,
          note_redacted = excluded.note_redacted, read = excluded.read,
-         map_ct = excluded.map_ct, map_iv = excluded.map_iv, map_tag = excluded.map_tag, updated_at = now()`,
-      [o.row.id, bullet.kind, bullet.text, bullet.hash, rating, note, read, ...S.sealMap(S.pruneMap([bullet.text, note], state.map))]);
+         map_ct = excluded.map_ct, map_iv = excluded.map_iv, map_tag = excluded.map_tag, month = excluded.month,
+         touched = nextval('ir_touch_seq')`,
+      [o.row.id, bullet.kind, bullet.text, bullet.hash, rating, note, read,
+       ...S.sealMap(S.pruneMap([bullet.text, note], state.map), { at: S.nowIso() }), S.monthOf(S.todayKey(b.today))]);
     res.json({ feedback: { hash: bullet.hash, rating: rating || '', note: S.restore(note, state.map), read } });
   }));
 
@@ -690,7 +694,7 @@ module.exports = function mountIrWorkspace(app, deps) {
   // ============ Outputs: the six notes ============
 
   const draftOut = (d, map) => ({
-    text: S.restore(d.text_redacted, map), edited: d.edited, stale: d.stale, updated_at: d.updated_at,
+    text: S.restore(d.text_redacted, map), edited: d.edited, stale: d.stale,
     to_confirm: (d.to_confirm || []).map(t => S.restore(t, map)), model_name: modelDisplayName(d.model)
   });
   const loadDraft = (id, key) => db.one(`select * from ir_note_drafts where patient_id = $1 and doc_key = $2`, [id, key]);
@@ -713,7 +717,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     if (!template) throw notFound('This output has no template');
     const today = S.todayKey(req.body && req.body.today);
     const [procedures, { ref }, inputs] = await Promise.all([loadProcedures(), loadReference(),
-      db.many(`select slot, text_redacted, map_ct, map_iv, map_tag from ir_inputs where patient_id = $1 order by created_at desc, id desc`, [o.row.id])]);
+      db.many(`select slot, text_redacted, map_ct, map_iv, map_tag from ir_inputs where patient_id = $1 order by id desc`, [o.row.id])]);
     const proc = procOf(procedures, o.row.procedure_key);
     const state = scrub.newRedaction(o.map || {});
     // Newest pastes first until the budget is spent, then back in filing order
@@ -741,12 +745,12 @@ module.exports = function mountIrWorkspace(app, deps) {
     const row = await db.tx(async client => {
       await savePatientMap(client, o.row.id, state.map);
       return (await client.query(
-        `insert into ir_note_drafts (patient_id, doc_key, text_redacted, generated_redacted, to_confirm, map_ct, map_iv, map_tag, edited, stale, template_version, model, updated_at)
-         values ($1, $2, $3, $3, $4::jsonb, $5, $6, $7, false, false, $8, $9, now())
+        `insert into ir_note_drafts (patient_id, doc_key, text_redacted, generated_redacted, to_confirm, map_ct, map_iv, map_tag, edited, stale, template_version, model)
+         values ($1, $2, $3, $3, $4::jsonb, $5, $6, $7, false, false, $8, $9)
          on conflict (patient_id, doc_key) do update set
            text_redacted = excluded.text_redacted, generated_redacted = excluded.generated_redacted, to_confirm = excluded.to_confirm,
            map_ct = excluded.map_ct, map_iv = excluded.map_iv, map_tag = excluded.map_tag, edited = false, stale = false,
-           template_version = excluded.template_version, model = excluded.model, updated_at = now()
+           template_version = excluded.template_version, model = excluded.model
          returning *`,
         [o.row.id, key, text, JSON.stringify(toConfirm), ...S.sealMap(S.pruneMap([text, ...toConfirm], state.map)),
          template.version || 1, out.model])).rows[0];
@@ -772,7 +776,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     const edited = text !== generated;
     await db.query(
       `update ir_note_drafts set text_redacted = $3, generated_redacted = $4, to_confirm = $5::jsonb, map_ct = $6, map_iv = $7, map_tag = $8,
-              edited = $9, updated_at = now() where patient_id = $1 and doc_key = $2`,
+              edited = $9 where patient_id = $1 and doc_key = $2`,
       [o.row.id, key, sealed, gen, JSON.stringify(tc), ...S.sealMap(S.pruneMap([sealed, gen, ...tc], state.map)), edited]);
     res.json({ edited });
   }));
@@ -798,10 +802,10 @@ module.exports = function mountIrWorkspace(app, deps) {
       ? S.rebase(draft.text_redacted, draftMap, state) : await sealText(text, state);
     const diff = S.linesChanged(draft ? S.restore(draft.generated_redacted, draftMap) : text, text);
     const row = await db.one(
-      `insert into ir_note_versions (patient_id, doc_key, version, event, template_version, text_redacted, map_ct, map_iv, map_tag, lines_changed, lines_total)
-       values ($1, $2, $3, 'copied', $4, $5, $6, $7, $8, $9, $10) returning version`,
+      `insert into ir_note_versions (patient_id, doc_key, version, event, template_version, text_redacted, map_ct, map_iv, map_tag, lines_changed, lines_total, month)
+       values ($1, $2, $3, 'copied', $4, $5, $6, $7, $8, $9, $10, $11) returning version`,
       [o.row.id, key, (last ? last.version : 0) + 1, draft ? draft.template_version : null, sealed,
-       ...S.sealMap(S.pruneMap(sealed, state.map)), diff.changed, diff.total]);
+       ...S.sealMap(S.pruneMap(sealed, state.map), { at: S.nowIso() }), diff.changed, diff.total, S.monthOf(S.todayKey(req.body.today))]);
     res.json({ version: row.version, stored: true });
   }));
 
@@ -810,9 +814,9 @@ module.exports = function mountIrWorkspace(app, deps) {
   router.get('/chat', route('chat load', async (req, res) => {
     const o = await openPatient(req.query.patient_id);
     const rows = await db.many(
-      `select id, role, content_redacted, map_ct, map_iv, map_tag, created_at from ir_chat_messages
-        where patient_id = $1 order by created_at desc, id desc limit 200`, [o.row.id]);
-    res.json({ messages: rows.reverse().map(m => ({ id: m.id, role: m.role, content: S.restore(m.content_redacted, S.openMap(m)), created_at: m.created_at })) });
+      `select id, role, content_redacted, map_ct, map_iv, map_tag from ir_chat_messages
+        where patient_id = $1 order by id desc limit 200`, [o.row.id]);
+    res.json({ messages: rows.reverse().map(m => ({ id: m.id, role: m.role, content: S.restore(m.content_redacted, S.openMap(m)) })) });
   }));
 
   router.post('/chat', route('chat', async (req, res) => {
@@ -825,10 +829,10 @@ module.exports = function mountIrWorkspace(app, deps) {
     const state = scrub.newRedaction(o.map || {});
     const [procedures, { ref }, all, notes, recent, history, blurbs] = await Promise.all([
       loadProcedures(), loadReference(),
-      db.many(`select * from ir_patients order by created_at`),
+      db.many(`select * from ir_patients order by length(record_no), record_no`),
       db.many(`select text_redacted, map_ct, map_iv, map_tag from ir_overview_notes where patient_id = $1 order by sort_order, id`, [o.row.id]),
-      db.many(`select i.patient_id, i.slot, i.text_redacted, i.map_ct, i.map_iv, i.map_tag from ir_inputs i order by i.created_at desc, i.id desc limit 5`),
-      db.many(`select role, content_redacted, map_ct, map_iv, map_tag from ir_chat_messages where patient_id = $1 order by created_at desc, id desc limit $2`, [o.row.id, CHAT_HISTORY]),
+      db.many(`select i.patient_id, i.slot, i.text_redacted, i.map_ct, i.map_iv, i.map_tag from ir_inputs i order by i.id desc limit 5`),
+      db.many(`select role, content_redacted, map_ct, map_iv, map_tag from ir_chat_messages where patient_id = $1 order by id desc limit $2`, [o.row.id, CHAT_HISTORY]),
       db.many(`select patient_id, text_redacted, map_ct, map_iv, map_tag from ir_note_drafts where doc_key = 'blurb' and (not stale or edited)`)
     ]);
     const others = all.map(opened);
@@ -901,17 +905,21 @@ module.exports = function mountIrWorkspace(app, deps) {
 
   // ============ Case log ============
 
-  const CASE_COLS = 'id, patient_id, case_date, procedure_key, procedure_name, cpt, attending, role, site, patient_type, source, went, learned, map_ct, map_iv, map_tag, created_at';
+  const CASE_COLS = 'id, patient_id, case_month, procedure_key, procedure_name, cpt, attending, role, site, patient_type, source, went, learned, map_ct, map_iv, map_tag';
+  // The full case date exists only inside the row's encrypted blob. When it
+  // cannot be read (de-identified patient, key gone) the month is what shows.
   const caseOut = c => {
-    const map = S.openMap(c);
+    const map = S.openMap(c), date = S.openExtra(c).date;
     return { id: c.id, patient_id: c.patient_id,
-      case_date: c.case_date instanceof Date ? S.usDate(new Date(c.case_date.getTime() - c.case_date.getTimezoneOffset() * 60000).toISOString().slice(0, 10)) : String(c.case_date),
+      case_date: date || S.monthLabel(c.case_month), case_month: c.case_month, date_known: !!date,
       procedure_name: c.procedure_name, cpt: c.cpt, attending: c.attending, role: c.role, site: c.site, patient_type: c.patient_type,
       source: c.source, went: S.restore(c.went, map), learned: S.restore(c.learned, map) };
   };
   router.get('/cases', route('case log', async (req, res) => {
-    const rows = await db.many(`select ${CASE_COLS} from ir_case_log order by case_date desc, id desc`);
-    const cases = rows.map(caseOut);
+    const rows = await db.many(`select ${CASE_COLS} from ir_case_log order by case_month desc, id desc`);
+    // Newest first: by the decrypted date where there is one, else by month
+    const sortKey = c => (c.date_known ? ir.dateKey(c.case_date) : c.case_month + '-00');
+    const cases = rows.map(caseOut).sort((a, b) => sortKey(b).localeCompare(sortKey(a)) || b.id - a.id);
     res.json({ cases, table: S.caseTable(cases) });
   }));
   router.post('/cases', route('case add', async (req, res) => {
@@ -925,10 +933,11 @@ module.exports = function mountIrWorkspace(app, deps) {
     const date = typed ? S.resolvePlanDate(typed, today) : S.usDate(today);
     if (!date) throw bad('Enter the date as MM/DD/YYYY.');
     const row = await db.one(
-      `insert into ir_case_log (case_date, procedure_key, procedure_name, cpt, attending, role, site, patient_type, source)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, 'manual') returning ${CASE_COLS}`,
-      [ir.dateKey(date), proc.key, proc.name, clean(b.cpt, 80) || proc.suggested_cpt || '', attendingName(clean(b.attending, 80)),
-       S.ROLES.includes(b.role) ? b.role : 'First assistant', clean(b.site, 120), b.patient_type === 'Pediatric' ? 'Pediatric' : 'Adult']);
+      `insert into ir_case_log (case_month, procedure_key, procedure_name, cpt, attending, role, site, patient_type, source, map_ct, map_iv, map_tag)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, 'manual', $9, $10, $11) returning ${CASE_COLS}`,
+      [S.monthOf(ir.dateKey(date)), proc.key, proc.name, clean(b.cpt, 80) || proc.suggested_cpt || '', attendingName(clean(b.attending, 80)),
+       S.ROLES.includes(b.role) ? b.role : 'First assistant', clean(b.site, 120), b.patient_type === 'Pediatric' ? 'Pediatric' : 'Adult',
+       ...S.sealMap({}, { date })]);
     await bumpProcedure(proc.key);
     res.json({ case: caseOut(row), procedure_created: procedures.length > before });
   }));
@@ -945,7 +954,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     await db.query(
       `update ir_case_log set role = $2, site = $3, went = $4, learned = $5, map_ct = $6, map_iv = $7, map_tag = $8 where id = $1`,
       [c.id, S.ROLES.includes(b.role) ? b.role : c.role, b.site !== undefined ? clean(b.site, 120) : c.site,
-       went, learned, ...S.sealMap(S.pruneMap([went, learned], state.map))]);
+       went, learned, ...S.sealMap(S.pruneMap([went, learned], state.map), { date: S.openExtra(c).date || undefined })]);
     res.json({ saved: true });
   }));
   router.delete('/cases/:caseId', route('case delete', async (req, res) => {
@@ -954,7 +963,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     await db.tx(async client => {
       await client.query(`delete from ir_case_log where id = $1`, [c.id]);
       // Removing a patient's case unticks "I scrubbed in", or it would come straight back
-      if (c.patient_id) await client.query(`update ir_patients set scrubbed_in = false, updated_at = now() where id = $1`, [c.patient_id]);
+      if (c.patient_id) await client.query(`update ir_patients set scrubbed_in = false where id = $1`, [c.patient_id]);
     });
     res.json({ deleted: true });
   }));
@@ -965,19 +974,19 @@ module.exports = function mountIrWorkspace(app, deps) {
 
   router.get('/workbook', route('workbook', async (req, res) => {
     const [patients, procedures, { ref, sources }, raw, plans, notes, feedback, templates, versions, counts] = await Promise.all([
-      db.many(`select p.id, p.record_no, p.status, p.outpatient, p.procedure_key, p.complete, p.scrubbed_in, p.scrubbed, p.created_at, p.overview,
-                      p.facts->>'service' as service,
+      db.many(`select p.id, p.record_no, p.status, p.outpatient, p.procedure_key, p.complete, p.scrubbed_in, p.scrubbed, p.consult_month, p.overview,
+                      p.ident_ct, p.ident_iv, p.ident_tag, p.facts->>'service' as service,
                       (select count(*)::int from ir_inputs i where i.patient_id = p.id) as sources
-                 from ir_patients p order by p.created_at`),
+                 from ir_patients p order by length(p.record_no), p.record_no`),
       loadProcedures(), loadReference(),
-      db.many(`select i.created_at, p.record_no, i.slot, i.chars, i.id_counts, i.text_redacted
-                 from ir_inputs i join ir_patients p on p.id = i.patient_id order by i.created_at desc, i.id desc limit $1`, [WORKBOOK_ROWS]),
-      db.many(`select e.created_at, p.record_no, e.status, e.procedure_key, e.day_offset, e.via
-                 from ir_plan_events e join ir_patients p on p.id = e.patient_id order by e.created_at desc, e.id desc limit $1`, [WORKBOOK_ROWS]),
-      db.many(`select n.created_at, p.record_no, n.doc_key, n.version, n.event, n.template_version, n.lines_changed, n.lines_total, n.text_redacted
-                 from ir_note_versions n join ir_patients p on p.id = n.patient_id order by n.created_at desc, n.id desc limit $1`, [WORKBOOK_ROWS]),
-      db.many(`select f.updated_at, p.record_no, f.kind, f.suggestion_redacted, f.rating, f.note_redacted, f.read
-                 from ir_overview_feedback f join ir_patients p on p.id = f.patient_id order by f.updated_at desc limit $1`, [WORKBOOK_ROWS]),
+      db.many(`select i.month, i.map_ct, i.map_iv, i.map_tag, p.record_no, i.slot, i.chars, i.id_counts, i.text_redacted
+                 from ir_inputs i join ir_patients p on p.id = i.patient_id order by i.id desc limit $1`, [WORKBOOK_ROWS]),
+      db.many(`select e.month, e.at_ct, e.at_iv, e.at_tag, p.record_no, e.status, e.procedure_key, e.day_offset, e.via
+                 from ir_plan_events e join ir_patients p on p.id = e.patient_id order by e.id desc limit $1`, [WORKBOOK_ROWS]),
+      db.many(`select n.month, n.map_ct, n.map_iv, n.map_tag, p.record_no, n.doc_key, n.version, n.event, n.template_version, n.lines_changed, n.lines_total, n.text_redacted
+                 from ir_note_versions n join ir_patients p on p.id = n.patient_id order by n.id desc limit $1`, [WORKBOOK_ROWS]),
+      db.many(`select f.month, f.map_ct, f.map_iv, f.map_tag, p.record_no, f.kind, f.suggestion_redacted, f.rating, f.note_redacted, f.read
+                 from ir_overview_feedback f join ir_patients p on p.id = f.patient_id order by f.touched desc limit $1`, [WORKBOOK_ROWS]),
       getIrTemplates(),
       db.many(`select key, version, name, body, style_rules, saved_at from ir_template_versions order by key, version desc`),
       db.one(`select (select count(*)::int from ir_inputs) as raw, (select count(*)::int from ir_note_versions) as notes,
@@ -985,18 +994,26 @@ module.exports = function mountIrWorkspace(app, deps) {
     ]);
     const short = key => procOf(procedures, key).short_name;
     const docName = Object.fromEntries(S.OUTPUTS);
+    // Each row's time is decrypted for the screen; where it cannot be read
+    // (de-identified, key gone) `at` is null and the month is what shows.
+    // Rows are built field by field so no encrypted column rides along.
+    const at = r => S.openExtra(r).at || null;
     res.json({
       counts,
-      raw: raw.map(r => ({ ...r, slot: S.SLOT_LABEL[r.slot] || r.slot })),
+      raw: raw.map(r => ({ at: at(r), month: r.month, record_no: r.record_no, slot: S.SLOT_LABEL[r.slot] || r.slot, chars: r.chars, id_counts: r.id_counts, text_redacted: r.text_redacted })),
       patients: patients.map(p => {
         const proc = procOf(procedures, p.procedure_key);
-        return { id: p.id, record_no: p.record_no, created_at: p.created_at, service: /\[/.test(p.service || '') ? '' : (p.service || ''),
+        const ident = p.scrubbed ? null : S.decryptJson(p.ident_ct, p.ident_iv, p.ident_tag);
+        return { id: p.id, record_no: p.record_no, consulted: ident && ident.consulted ? S.usDate(ident.consulted) : '', consult_month: p.consult_month,
+          service: /\[/.test(p.service || '') ? '' : (p.service || ''),
           procedure: proc.short_name, bleeding_risk: proc.bleeding_risk || '', status: p.status, complete: p.complete, scrubbed_in: p.scrubbed_in,
           sources: p.sources, open_items: (p.overview || []).filter(b => b.kind !== 'pending').length, deidentified: p.scrubbed };
       }),
-      plans: plans.map(e => ({ ...e, procedure: short(e.procedure_key) })),
-      notes: notes.map(n => ({ ...n, doc: docName[n.doc_key] || n.doc_key })),
-      feedback,
+      plans: plans.map(e => ({ at: S.openAt(e), month: e.month, record_no: e.record_no, status: e.status, procedure: short(e.procedure_key), day_offset: e.day_offset, via: e.via })),
+      notes: notes.map(n => ({ at: at(n), month: n.month, record_no: n.record_no, doc: docName[n.doc_key] || n.doc_key, version: n.version, event: n.event,
+        template_version: n.template_version, lines_changed: n.lines_changed, lines_total: n.lines_total, text_redacted: n.text_redacted })),
+      feedback: feedback.map(f => ({ at: at(f), month: f.month, record_no: f.record_no, kind: f.kind, suggestion_redacted: f.suggestion_redacted,
+        rating: f.rating, note_redacted: f.note_redacted, read: f.read })),
       procedures,
       templates: templates.map(t => ({ key: t.key, name: t.name, version: t.version || 1, updated_at: t.updated_at, body: t.body, style_rules: t.style_rules,
         history: versions.filter(v => v.key === t.key).map(v => ({ version: v.version, saved_at: v.saved_at, body: v.body, style_rules: v.style_rules })) })),
@@ -1004,8 +1021,9 @@ module.exports = function mountIrWorkspace(app, deps) {
     });
   }));
 
-  // The only thing that removes data. The identifier blob, the lookup hashes
-  // and every map on this patient's rows go; the token-form text stays.
+  // The only thing that removes data. The identifier blob (with the consult
+  // date), the lookup hashes and every encrypted blob on this patient's rows
+  // (maps, case date, row times) go; the token-form text and the months stay.
   router.post('/patients/:id/deidentify', route('de-identify', async (req, res) => {
     const o = await openPatient(req.params.id);
     if (!req.body || req.body.confirm !== o.row.record_no) throw bad(`Confirm by sending the record number (${o.row.record_no}).`);
@@ -1013,7 +1031,9 @@ module.exports = function mountIrWorkspace(app, deps) {
       let n = 0;
       await client.query(
         `update ir_patients set ident_ct = null, ident_iv = null, ident_tag = null, map_ct = null, map_iv = null, map_tag = null,
-                mrn_hash = null, name_hash = null, scrubbed = true, updated_at = now() where id = $1`, [o.row.id]);
+                mrn_hash = null, name_hash = null, scrubbed = true where id = $1`, [o.row.id]);
+      // Plan history keeps its month; the encrypted time of each change goes
+      await client.query(`update ir_plan_events set at_ct = null, at_iv = null, at_tag = null where patient_id = $1`, [o.row.id]);
       for (const table of ['ir_inputs', 'ir_note_drafts', 'ir_note_versions', 'ir_overview_notes', 'ir_overview_feedback', 'ir_chat_messages', 'ir_case_log']) {
         n += (await client.query(`update ${table} set map_ct = null, map_iv = null, map_tag = null where patient_id = $1 and map_ct is not null`, [o.row.id])).rowCount;
       }

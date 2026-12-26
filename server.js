@@ -5262,6 +5262,7 @@ async function ensureAppSettingsSchema() {
 // ir-reference.json the same way. Mirrored in supabase.sql, idempotent both ways.
 const IR_WORKSPACE_DDL = [
   `create sequence if not exists ir_record_seq`,
+  `create sequence if not exists ir_touch_seq`,
   `create table if not exists ir_patients (
   id uuid primary key default gen_random_uuid(),
   record_no text unique not null,                
@@ -5275,7 +5276,7 @@ const IR_WORKSPACE_DDL = [
   scrubbed_in boolean not null default false,    
   facts jsonb not null default '{}'::jsonb,      
   overview jsonb not null default '[]'::jsonb,   
-  overview_at timestamptz,
+  overview_built boolean not null default false, 
   overview_stale boolean not null default true,  
   ident_ct bytea, ident_iv bytea, ident_tag bytea,
   key_version smallint not null default 1,
@@ -5283,11 +5284,10 @@ const IR_WORKSPACE_DDL = [
   mrn_hash text,
   name_hash text,
   scrubbed boolean not null default false,       
-  last_opened_at timestamptz not null default now(),   
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  consult_month text not null,                   
+  opened_seq bigint not null default nextval('ir_touch_seq')   
 )`,
-  `create index if not exists ir_patients_opened_idx on ir_patients (last_opened_at desc)`,
+  `create index if not exists ir_patients_opened_idx on ir_patients (opened_seq desc)`,
   `create index if not exists ir_patients_mrn_idx on ir_patients (mrn_hash)`,
   `create index if not exists ir_patients_name_idx on ir_patients (name_hash)`,
   `create table if not exists ir_inputs (
@@ -5298,9 +5298,9 @@ const IR_WORKSPACE_DDL = [
   map_ct bytea, map_iv bytea, map_tag bytea,
   id_counts jsonb not null default '{}'::jsonb,  
   chars int not null,
-  created_at timestamptz not null default now()
+  month text not null                            
 )`,
-  `create index if not exists ir_inputs_patient_idx on ir_inputs (patient_id, created_at desc)`,
+  `create index if not exists ir_inputs_patient_idx on ir_inputs (patient_id, id desc)`,
   `create table if not exists ir_plan_events (
   id bigint generated always as identity primary key,
   patient_id uuid not null references ir_patients(id) on delete cascade,
@@ -5308,9 +5308,10 @@ const IR_WORKSPACE_DDL = [
   procedure_key text,
   day_offset int,                                
   via text not null,                             
-  created_at timestamptz not null default now()
+  month text not null,                           
+  at_ct bytea, at_iv bytea, at_tag bytea         
 )`,
-  `create index if not exists ir_plan_events_patient_idx on ir_plan_events (patient_id, created_at desc)`,
+  `create index if not exists ir_plan_events_patient_idx on ir_plan_events (patient_id, id desc)`,
   `alter table ir_templates add column if not exists version int not null default 1`,
   `create table if not exists ir_template_versions (
   key text not null references ir_templates(key) on delete cascade,
@@ -5333,7 +5334,6 @@ const IR_WORKSPACE_DDL = [
   stale boolean not null default false,          
   template_version int,
   model text,
-  updated_at timestamptz not null default now(),
   primary key (patient_id, doc_key)
 )`,
   `create table if not exists ir_note_versions (
@@ -5347,7 +5347,7 @@ const IR_WORKSPACE_DDL = [
   map_ct bytea, map_iv bytea, map_tag bytea,
   lines_changed int not null default 0,          
   lines_total int not null default 0,
-  created_at timestamptz not null default now(),
+  month text not null,                           
   unique (patient_id, doc_key, version)
 )`,
   `create table if not exists ir_procedures (
@@ -5377,8 +5377,7 @@ const IR_WORKSPACE_DDL = [
   patient_id uuid not null references ir_patients(id) on delete cascade,
   text_redacted text not null,
   map_ct bytea, map_iv bytea, map_tag bytea,
-  sort_order int not null default 0,
-  created_at timestamptz not null default now()
+  sort_order int not null default 0
 )`,
   `create index if not exists ir_overview_notes_patient_idx on ir_overview_notes (patient_id, sort_order, id)`,
   `create table if not exists ir_overview_feedback (
@@ -5391,13 +5390,14 @@ const IR_WORKSPACE_DDL = [
   note_redacted text not null default '',        
   read boolean not null default false,           
   map_ct bytea, map_iv bytea, map_tag bytea,
-  updated_at timestamptz not null default now(),
+  month text not null,                           
+  touched bigint not null default nextval('ir_touch_seq'),   
   unique (patient_id, suggestion_hash)
 )`,
   `create table if not exists ir_case_log (
   id bigint generated always as identity primary key,
   patient_id uuid references ir_patients(id) on delete set null,
-  case_date date not null,
+  case_month text not null,                      
   procedure_key text,
   procedure_name text not null,
   cpt text not null default '',
@@ -5409,7 +5409,6 @@ const IR_WORKSPACE_DDL = [
   went text not null default '',                 
   learned text not null default '',              
   map_ct bytea, map_iv bytea, map_tag bytea,
-  created_at timestamptz not null default now(),
   unique (patient_id)
 )`,
   `create table if not exists ir_chat_messages (
@@ -5417,10 +5416,9 @@ const IR_WORKSPACE_DDL = [
   patient_id uuid not null references ir_patients(id) on delete cascade,
   role text not null check (role in ('user', 'assistant')),
   content_redacted text not null,
-  map_ct bytea, map_iv bytea, map_tag bytea,
-  created_at timestamptz not null default now()
+  map_ct bytea, map_iv bytea, map_tag bytea
 )`,
-  `create index if not exists ir_chat_patient_idx on ir_chat_messages (patient_id, created_at, id)`
+  `create index if not exists ir_chat_patient_idx on ir_chat_messages (patient_id, id)`
 ];
 async function ensureIrSchema() {
   if (!db.configured) return;

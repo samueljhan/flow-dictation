@@ -39,6 +39,21 @@ test('storage key: encrypt → decrypt round trip; anything wrong reads as null,
   assert.equal(S.openMap({ map_ct: null }), null);
   const [ct, iv, tag] = S.sealMap({ '[NAME_1]': 'Marian Whitlock' });
   assert.deepEqual(S.openMap({ map_ct: ct, map_iv: iv, map_tag: tag }), { '[NAME_1]': 'Marian Whitlock' });
+  assert.deepEqual(S.openExtra({ map_ct: ct, map_iv: iv, map_tag: tag }), { at: null, date: null });
+
+  // Dates ride in the same encrypted blob; only a month is ever kept in the clear
+  const [c2, i2, t2] = S.sealMap({}, { at: '2026-12-26T14:03:00.000Z', date: '12/29/2026' });
+  const row = { map_ct: c2, map_iv: i2, map_tag: t2 };
+  assert.deepEqual(S.openMap(row), {});
+  assert.deepEqual(S.openExtra(row), { at: '2026-12-26T14:03:00.000Z', date: '12/29/2026' });
+  assert.ok(!Buffer.concat([c2, i2, t2]).toString('latin1').includes('2026'));
+  assert.deepEqual(S.openExtra({ map_ct: null }), {});
+  const [a1, a2, a3] = S.sealAt('2026-12-26T14:03:00.000Z');
+  assert.equal(S.openAt({ at_ct: a1, at_iv: a2, at_tag: a3 }), '2026-12-26T14:03:00.000Z');
+  assert.equal(S.openAt({ at_ct: null }), null);
+  assert.equal(S.monthOf('2026-12-29'), '2026-12');
+  assert.equal(S.monthLabel('2026-12'), '12/2026');
+  assert.equal(S.monthLabel(''), '');
 });
 
 test('lookup hashes: keyed, normalized, and nothing for an empty value', () => {

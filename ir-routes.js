@@ -137,7 +137,8 @@ module.exports = function mountIrWorkspace(app, deps) {
   }
   const savePatientMap = (client, id, map) =>
     client.query(`update ir_patients set map_ct = $2, map_iv = $3, map_tag = $4 where id = $1`, [id, ...S.sealMap(map)]);
-  // The date of the shift this patient was last carried over from ('YYYY-MM-DD'), or ''
+  // The date of the shift this patient was last carried over from ('YYYY-MM-DD'), or ''.
+  // Server-side only: it becomes a day offset in the Overview prompt and is never sent to the browser.
   async function carriedFrom(patientId) {
     const r = await db.one(
       `select to_char(s.shift_date, 'YYYY-MM-DD') as shift_date from ir_plan_events e join ir_shifts s on s.id = e.from_shift_id
@@ -221,34 +222,22 @@ module.exports = function mountIrWorkspace(app, deps) {
         notes: notes.map(n => ({ id: n.id, text: S.restore(n.text_redacted, S.openMap(n)) }))
       },
       drafts: draftView,
-      carried_from: await carriedFrom(o.row.id),
       consulted: (o.ident && o.ident.consulted) || '', consult_month: o.row.consult_month, opened: Number(o.row.opened_seq)
     };
   }
 
   // ============ Shifts ============
-  // A shift is one working day's list. The current shift is the one started
-  // (or re-opened) most recently. Its date is operational, so it is plaintext.
+  // A shift is one list of patients. The current shift is the newest one, by
+  // when it was created; a date can have several (day into night). The date
+  // and Day/Night are recorded from the clock for the Workbook and are never
+  // asked for or shown on the IR pages. Operational, so plaintext.
   const SHIFT_COLS = `id, to_char(shift_date, 'YYYY-MM-DD') as shift_date, shift_type, carried_from_shift_id, note`;
-  // `name` reads like a DR shift: '2026-12-26 Day'
-  const shiftOut = s => (s ? { id: Number(s.id), shift_date: s.shift_date, shift_type: s.shift_type, name: s.shift_date + ' ' + s.shift_type, carried_from_shift_id: s.carried_from_shift_id === null ? null : Number(s.carried_from_shift_id), note: s.note } : null);
+  const shiftOut = s => (s ? { id: Number(s.id), shift_date: s.shift_date, shift_type: s.shift_type, carried_from_shift_id: s.carried_from_shift_id === null ? null : Number(s.carried_from_shift_id) } : null);
   const currentShift = () => db.one(`select ${SHIFT_COLS} from ir_shifts order by started_at desc, id desc limit 1`);
   const sameShift = (a, b) => a !== null && b !== null && String(a) === String(b);
-  const SHIFT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-  function shiftDate(value) {
-    const key = String(value || '');
-    if (!SHIFT_DATE_RE.test(key) || new Date(key + 'T00:00:00Z').toISOString().slice(0, 10) !== key) throw bad('Pick a date for the shift.');
-    return key;
-  }
   const dayGap = (from, to) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
-  // Where a shift on `date` would carry patients over from: the latest shift
-  // dated before it, whatever the gap (Friday to Monday, or after days off).
-  async function carrySource(date) {
-    const prev = await db.one(`select ${SHIFT_COLS} from ir_shifts where shift_date < $1::date order by shift_date desc limit 1`, [date]);
-    if (!prev) return { previous: null, carry: false };
-    const gap = dayGap(prev.shift_date, date);
-    return { previous: { ...shiftOut(prev), gap_days: gap }, carry: true };
-  }
+  // The clock that dates a shift: the hospital's, not the server's (UTC)
+  const SHIFT_TZ = 'America/New_York';
 
   // Rail, List and the chat's dropdown: one light row per patient. With a
   // shift running these are that shift's patients and no others; before the
@@ -297,14 +286,10 @@ module.exports = function mountIrWorkspace(app, deps) {
   }));
 
   // ============ Shift routes ============
-  // What the Shift panel needs for a date: the current shift, whether a shift
-  // on that date exists already, and whether the day before has one to carry from.
+  // The current shift, or null before the first one. Its patients are "the
+  // previous list" that Start new shift offers to continue from.
   router.get('/shifts/current', route('shift', async (req, res) => {
-    const shift = shiftOut(await currentShift());
-    if (!req.query.date) return res.json({ shift });
-    const date = shiftDate(req.query.date);
-    const existing = await db.one(`select ${SHIFT_COLS} from ir_shifts where shift_date = $1::date`, [date]);
-    res.json({ shift, date, existing: shiftOut(existing), ...(await carrySource(date)) });
+    res.json({ shift: shiftOut(await currentShift()) });
   }));
   // A shift's patients for the carry-over list, grouped by status in display
   // order. Ready, pending and indeterminate come ticked; deferred and signed
@@ -324,27 +309,28 @@ module.exports = function mountIrWorkspace(app, deps) {
     })).filter(g => g.patients.length);
     res.json({ shift: shiftOut(shift), groups, total: rows.length });
   }));
-  // Start (or re-open) the shift for a date and make it the current one.
-  // carry_patient_ids move from the latest earlier shift to this one; everyone
-  // else stays on the shift they were on. Nothing is deleted.
+  // Start a new shift: always a new row, which becomes the current one. Its
+  // date and Day/Night (Day from 6 to 18) come from the clock in New York.
+  // carry_patient_ids move from the previous list — the shift that was
+  // current until now — to this one; everyone else stays on the shift they
+  // were on. With no ids the new list starts empty. Nothing is deleted.
   router.post('/shifts', route('shift start', async (req, res) => {
     const b = req.body || {};
-    const date = shiftDate(b.shift_date);
-    const type = b.shift_type === 'Night' ? 'Night' : b.shift_type === 'Day' || b.shift_type === undefined ? 'Day' : null;
-    if (!type) throw bad('The shift is Day or Night.');
     const ids = [...new Set((Array.isArray(b.carry_patient_ids) ? b.carry_patient_ids : []).map(String))];
     if (ids.some(id => !UUID_RE.test(id))) throw bad('Unknown patient in the carry-over list.');
-    const { previous, carry } = await carrySource(date);
-    if (ids.length && !carry) throw bad('There is no earlier shift to carry patients over from.');
+    const previous = await currentShift();
+    if (ids.length && !previous) throw bad('There is no previous list to continue from.');
     const out = await db.tx(async client => {
       const shift = (await client.query(
-        `insert into ir_shifts (shift_date, carried_from_shift_id, note, shift_type, started_at) values ($1::date, $2, $3, $4, clock_timestamp())
-         on conflict (shift_date) do update set started_at = clock_timestamp(), shift_type = excluded.shift_type,
-           carried_from_shift_id = coalesce(excluded.carried_from_shift_id, ir_shifts.carried_from_shift_id)
-         returning ${SHIFT_COLS}`, [date, ids.length ? previous.id : null, clean(b.note, 500), type])).rows[0];
+        `insert into ir_shifts (shift_date, shift_type, carried_from_shift_id, note, started_at)
+         select (t.at at time zone '${SHIFT_TZ}')::date,
+                case when extract(hour from t.at at time zone '${SHIFT_TZ}') between 6 and 17 then 'Day' else 'Night' end,
+                $1, $2, t.at
+           from (select clock_timestamp() as at) t
+         returning ${SHIFT_COLS}`, [ids.length ? previous.id : null, clean(b.note, 500)])).rows[0];
       let moved = [];
       if (ids.length) {
-        // Only patients still on the previous shift move; an id from anywhere else is ignored
+        // Only patients still on the previous list move; an id from anywhere else is ignored
         moved = (await client.query(
           `update ir_patients set shift_id = $1, overview_stale = true where id = any($2::uuid[]) and shift_id = $3
            returning id, status, procedure_key, scrubbed`, [shift.id, ids, previous.id])).rows;
@@ -352,12 +338,12 @@ module.exports = function mountIrWorkspace(app, deps) {
           await client.query(
             `insert into ir_plan_events (patient_id, status, procedure_key, day_offset, via, from_shift_id, month, at_ct, at_iv, at_tag)
              values ($1, $2, $3, null, 'carry_over', $4, $5, $6, $7, $8)`,
-            [m.id, m.status, m.procedure_key, previous.id, S.monthOf(date), ...(m.scrubbed ? [null, null, null] : S.sealAt(S.nowIso()))]);
+            [m.id, m.status, m.procedure_key, previous.id, S.monthOf(shift.shift_date), ...(m.scrubbed ? [null, null, null] : S.sealAt(S.nowIso()))]);
         }
       }
       return { shift, moved: moved.length };
     });
-    console.log(`[ir] shift started: carried=${out.moved} offered=${ids.length} carry_available=${carry}`);
+    console.log(`[ir] shift started: carried=${out.moved} offered=${ids.length} previous=${previous ? 'yes' : 'none'}`);
     res.json({ shift: shiftOut(out.shift), carried: out.moved, patients: await patientRows() });
   }));
 

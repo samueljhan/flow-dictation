@@ -494,22 +494,27 @@ alter table ir_templates enable row level security;
 create sequence if not exists ir_record_seq;
 create sequence if not exists ir_touch_seq;        -- orders 'most recently opened / rated' without a timestamp
 
--- A shift is one working day's list. Its date is operational, not patient
--- data, so it is plaintext. A patient belongs to at most one shift; starting
--- a new shift moves the patients that are carried over and leaves the rest
--- on the shift they were on. Nothing is deleted. De-identifying a patient
--- takes them off their shift: shift_id and each carry-over event's
--- from_shift_id are nulled and only the month is kept, so none of that
--- patient's rows resolves to a full date.
+-- A shift is one list of patients. The current shift is the newest one
+-- (started_at); a date can have more than one (day into night). Its date and
+-- Day/Night are recorded from the clock in America/New_York for the Workbook
+-- and are never asked for; they are operational, not patient data, so the
+-- date is plaintext. A patient belongs to at most one shift; starting a new
+-- shift moves the patients that are carried over and leaves the rest on the
+-- shift they were on. Nothing is deleted. De-identifying a patient takes them
+-- off their shift: shift_id and each carry-over event's from_shift_id are
+-- nulled and only the month is kept, so none of that patient's rows resolves
+-- to a full date.
 create table if not exists ir_shifts (
   id bigint generated always as identity primary key,
-  shift_date date not null unique,
-  started_at timestamptz not null default now(),          -- the most recently started shift is the current one
+  shift_date date not null,
+  started_at timestamptz not null default now(),          -- when it was created; the newest shift is the current one
   carried_from_shift_id bigint references ir_shifts(id) on delete set null,
   note text not null default '',
-  shift_type text not null default 'Day' check (shift_type in ('Day', 'Night'))   -- the label beside the date: '2026-12-26 Day'
+  shift_type text not null default 'Day' check (shift_type in ('Day', 'Night'))   -- Day from 6 to 18, filled from the clock
 );
 alter table ir_shifts add column if not exists shift_type text not null default 'Day' check (shift_type in ('Day', 'Night'));
+-- One shift per date was the rule until 2026-12-26; a date can now have several. Rows are untouched.
+alter table ir_shifts drop constraint if exists ir_shifts_shift_date_key;
 
 create table if not exists ir_patients (
   id uuid primary key default gen_random_uuid(),

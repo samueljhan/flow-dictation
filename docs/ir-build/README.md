@@ -85,25 +85,34 @@ The DDL in force is in `supabase.sql` and mirrored in `ensureIrSchema()` in
 
 ## Added after the spec
 
-- **Shifts.** `ir_shifts` is one working day's list (a date plus Day or
-  Night, shown as "2026-12-26 Day"); `ir_patients.shift_id` says which shift
-  a patient is on. The rail, the List, the chat's dropdown and the chat's
-  workup list show the current shift's patients only (the shift started or
-  re-opened most recently); before the first shift they show everyone. There
-  is no "All patients" view: patients on other shifts stay in the Workbook
-  and the Case log, and filing a paste that matches one by MRN moves them
-  onto the current shift. The Shift card and its Start New Shift dialog reuse
-  the DR Draft page's markup and classes. Starting a shift offers the
-  patients of the latest earlier shift to carry over, whatever the gap
-  (ready, pending and indeterminate ticked; deferred and signed off
-  unticked). Nothing is deleted.
+- **Shifts.** In IR the patient list matters, not the shift, so a shift is
+  only what scopes the list. `ir_shifts` is one list; `ir_patients.shift_id`
+  says which list a patient is on. The current shift is the newest row (by
+  `started_at`, set once when it is created), and a date can have several
+  (day into night). The rail, the List, the chat's dropdown and the chat's
+  workup list show the current shift's patients only; before the first shift
+  they show everyone. There is no "All patients" view: patients on other
+  shifts stay in the Workbook and the Case log, and filing a paste that
+  matches one by MRN moves them onto the current shift.
+- **Start New Shift.** The only shift control: one button (DR's `.ghost`
+  class and wording) at the top of the rail and in the List header. It opens
+  DR's modal component with one choice: continue from the previous list
+  (the current shift's patients; ready, pending and indeterminate ticked,
+  deferred and signed off unticked) or start a new, empty list. With no
+  previous shift it starts an empty list without asking. Nothing is deleted.
+  No shift line, date or Day/Night is shown on the IR pages.
+- **Shift date and type.** Recorded automatically, never asked for:
+  `shift_date` and `shift_type` (Day from 6 to 18, else Night) come from the
+  clock in America/New_York. The date appears only in the Workbook, as a
+  plain column.
 - **Shift dates are plaintext.** They are operational, not patient data.
   `ir_shifts.shift_date` and `started_at` are the one place a full date is
   stored in the clear, and a patient row points at one through `shift_id`.
   The patient tables themselves still hold no full date. De-identifying a
   patient nulls `shift_id` and each carry-over event's `from_shift_id`,
   keeping `shift_month` / `from_shift_month`, so the patient comes off the
-  shift and is found only in the Workbook.
+  shift and is found only in the Workbook. A carried-over patient's Overview
+  is told so as a day offset, never a date.
 - **`indeterminate` status** (white), between pending and deferred, and the
   default for a newly filed patient: not sure yet what IR is doing.
 

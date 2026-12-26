@@ -3693,8 +3693,12 @@ app.get('/api/reports', async (req, res) => {
       const p = param('%' + escapeLike(term) + '%');
       where.push('(' + SEARCH_COLUMNS.map(c => `${c} ilike ${p}`).join(' or ') + ')');
     }
+    // ?limit=N: only the newest N (the corner chat's recent-scan dropdown).
+    // Absent or invalid → every match, as before.
+    const limit = parseInt(req.query.limit, 10);
+    const limitSql = Number.isInteger(limit) && limit > 0 ? ` limit ${param(Math.min(limit, 500))}` : '';
     const rows = await db.many(
-      `select ${columns} from reports${where.length ? ' where ' + where.join(' and ') : ''} order by created_at desc`,
+      `select ${columns} from reports${where.length ? ' where ' + where.join(' and ') : ''} order by created_at desc${limitSql}`,
       params);
 
     const reports = terms.length

@@ -56,6 +56,29 @@
             display: flex; align-items: center; padding: 16px 0; white-space: nowrap;
             cursor: pointer;
         }
+        /* ---------- Corner chat ---------- */
+        .mini-fab { position: fixed; right: 22px; bottom: calc(22px + env(safe-area-inset-bottom, 0px)); width: 52px; height: 52px; border-radius: 50%; border: none; background: #e0e0e0; color: #1a1a1a; cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.5); display: grid; place-items: center; z-index: 40; }
+        .mini-fab:hover { background: #ffffff; }
+        .mini-fab[hidden], .mini-panel[hidden] { display: none; }
+        .mini-panel { position: fixed; right: 22px; bottom: calc(86px + env(safe-area-inset-bottom, 0px)); width: 370px; max-width: calc(100vw - 28px); height: min(520px, calc(100vh - 150px)); background: #222222; border: 1px solid #404040; border-radius: 14px; box-shadow: 0 12px 40px rgba(0,0,0,.6); display: flex; flex-direction: column; z-index: 40; overflow: hidden; }
+        .mini-head { display: flex; align-items: center; gap: 10px; padding: 11px 12px 11px 14px; border-bottom: 1px solid #333333; background: #1f1f1f; }
+        .mini-head > div { flex: 1; min-width: 0; }
+        .mini-head select { display: block; width: 100%; font-size: 13px; font-weight: 600; padding: 5px 8px; margin-bottom: 4px; background: #2a2a2a; }
+        .mini-head span { font-size: 11.5px; color: #909090; }
+        .mini-head button { background: none; border: none; color: #909090; font-size: 18px; line-height: 1; cursor: pointer; padding: 4px 6px; }
+        .mini-head button:hover { color: #ffffff; }
+        .mini-log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+        .mini-empty { font-size: 12.5px; color: #707070; line-height: 1.5; }
+        .mini-log .message { margin-bottom: 0; gap: 0; animation: none; }
+        .mini-log .message-content { max-width: 90%; padding: 8px 11px; border-radius: 12px; font-size: 13px; line-height: 1.45; }
+        .mini-log .user .message-content { border-radius: 12px 12px 4px 12px; }
+        .mini-log .assistant .message-content { border-radius: 12px 12px 12px 4px; }
+        .mini-log .feedback-bar { gap: 6px; }
+        .mini-log .fb-comment { min-width: 90px; }
+        .mini-form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid #333333; align-items: flex-end; }
+        .mini-form textarea { flex: 1; resize: none; height: 38px; max-height: 110px; font-size: 13px; background: #1c1c1c; scrollbar-width: none; }
+        @media (max-width: 768px) { .mini-fab { right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); } .mini-panel { right: 14px; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); } }
+
         /* DR | IR: swaps the whole tab set (two workspaces, one login) */
         .mode-switch { display: flex; align-self: center; flex-shrink: 0; border: 1px solid #404040; border-radius: 8px; overflow: hidden; }
         .mode-switch button { background: none; border: none; padding: 6px 14px; font-size: 12.5px; font-weight: 700; letter-spacing: 0.04em; color: #909090; cursor: pointer; font-family: inherit; }
@@ -1603,6 +1626,21 @@
         </div>
     </div>
 
+    <!-- Corner chat: a second, smaller view of a conversation. On the DR side
+         it is the Assist conversation; the IR side registers its own. -->
+    <button id="miniFab" class="mini-fab" aria-label="Open the chat" aria-expanded="false" hidden><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg></button>
+    <section id="miniPanel" class="mini-panel" aria-label="Chat" hidden>
+        <div class="mini-head">
+            <div><select id="miniSelect" aria-label="Report for this chat"></select><span id="miniSub"></span></div>
+            <button type="button" id="miniClose" aria-label="Close">×</button>
+        </div>
+        <div id="miniLog" class="mini-log" aria-live="polite"></div>
+        <div class="mini-form">
+            <textarea id="miniInput" rows="1" aria-label="Question" placeholder="Ask a question"></textarea>
+            <button type="button" class="primary" id="miniSend">Send</button>
+        </div>
+    </section>
+
     <div class="toast" id="toast"></div>
 
     <script src="chart.js"></script>
@@ -2400,6 +2438,12 @@
         const userInput = document.getElementById('userInput');
         const sendBtn = document.getElementById('sendBtn');
 
+        // A VIEW is one rendering of the single Assist conversation: the Assist
+        // page, or the corner chat panel on the other DR pages. Both read the
+        // same stored messages and send through the same routes, so the
+        // render helpers below take the view to draw into (default: the page).
+        const mainView = { el: chatContainer, scroller: chatContainer.parentElement, main: true };
+
         let pendingAction = null;       // armed quick action
         // One conversation. Follow-up history is read server-side from the
         // stored messages, so nothing is sent from here.
@@ -2600,7 +2644,8 @@
             const sel = window.getSelection();
             if (!sel || sel.isCollapsed) return;
             if (!sel.anchorNode || !sel.focusNode) return;
-            if (!chatContainer.contains(sel.anchorNode) || !chatContainer.contains(sel.focusNode)) return;
+            const inChat = n => chatContainer.contains(n) || document.getElementById('miniLog').contains(n);
+            if (!inChat(sel.anchorNode) || !inChat(sel.focusNode)) return;
             const text = sel.toString();
             if (!text.trim()) return;
             // Always re-copy (the clipboard may have changed elsewhere), but only
@@ -2623,15 +2668,15 @@
         document.addEventListener('touchend', () => queueCopy(true));
         document.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') queueCopy(false); });
 
-        function clearWelcome() {
-            const w = chatContainer.querySelector('.welcome-message');
+        function clearWelcome(view = mainView) {
+            const w = view.el.querySelector('.welcome-message, .mini-empty');
             if (w) w.remove();
         }
 
-        // chatContainer is the centered inner column; its parent is the scroller
-        function scrollChat() {
-            const scroller = chatContainer.parentElement;
-            scroller.scrollTop = scroller.scrollHeight;
+        // On the page, chatContainer is the centered inner column and its
+        // parent scrolls; the corner panel's log scrolls itself
+        function scrollChat(view = mainView) {
+            view.scroller.scrollTop = view.scroller.scrollHeight;
         }
 
         function addHintMessage(text) {
@@ -2645,14 +2690,14 @@
 
         // refId: the report that was in context for this exchange — shown as a
         // muted marker, live and when the history is read back later
-        function addUserMessage(text, refId) {
-            clearWelcome();
+        function addUserMessage(text, refId, view = mainView) {
+            clearWelcome(view);
             const div = document.createElement('div');
             div.className = 'message user';
             div.innerHTML = '<div class="message-content">' + escapeHtml(text) + '</div>';
-            chatContainer.appendChild(div);
+            view.el.appendChild(div);
             if (refId) markReferenced(div, refId);
-            scrollChat();
+            scrollChat(view);
             return div;
         }
 
@@ -2665,14 +2710,14 @@
             content.appendChild(m);
         }
 
-        function addLoadingMessage(note) {
-            clearWelcome();
+        function addLoadingMessage(note, view = mainView) {
+            clearWelcome(view);
             const div = document.createElement('div');
             div.className = 'message assistant';
             div.innerHTML = '<div class="message-content"><span class="spinner"></span>' +
                 escapeHtml(note || 'Thinking…') + '</div>';
-            chatContainer.appendChild(div);
-            scrollChat();
+            view.el.appendChild(div);
+            scrollChat(view);
             return div;
         }
 
@@ -2681,7 +2726,7 @@
         // the telemetry and links to the call's api_calls ledger row.
         // applyDraft {reportId, text}: the answer revises the referenced report —
         // offer to stage it on the Draft page as edit cards.
-        function addAssistantResponse({ html, plainText, actionType, userText, model, latencyMs, apiCallId, copyText, applyDraft }) {
+        function addAssistantResponse({ html, plainText, actionType, userText, model, latencyMs, apiCallId, copyText, applyDraft, view = mainView }) {
             const div = document.createElement('div');
             div.className = 'message assistant';
             const content = document.createElement('div');
@@ -2780,8 +2825,8 @@
             fb.querySelector('.fb-skip').addEventListener('click', () => finishFeedback('Feedback skipped.'));
 
             div.appendChild(content);
-            chatContainer.appendChild(div);
-            scrollChat();
+            view.el.appendChild(div);
+            scrollChat(view);
         }
 
         // Bold only the changed/added words of the proofread output; copy stays plain.
@@ -2834,9 +2879,7 @@
             userInput.value = '';
             userInput.style.height = 'auto';
 
-            const body = { action: actionType, message, references: includeRefs, template };
-            // Blank study type → the server detects it from the notes
-            if (actionType === 'prelim') body.study_type = prelimStudyType.value.trim() || null;
+            const body = buildAssistBody({ actionType, message, includeRefs });
             // Answers arrive whole. Text appearing a word at a time pulls the eye
             // back to a half-formed sentence; a report you can read in one go is
             // worth the wait.
@@ -2847,76 +2890,7 @@
             try {
                 const data = await api('/api/assist', { method: 'POST', body });
                 loading.remove();
-                // The server says which report (if any) was in context
-                const refId = data.referenced_report_id || null;
-                if (refId) markReferenced(userDiv, refId);
-                const applyDraft = (refId && data.apply_to_draft && typeof data.text === 'string')
-                    ? { reportId: refId, text: data.text } : null;
-
-                let plainText;
-                if (data.type === 'describe') {
-                    plainText = 'FINDINGS:\n' + data.findings + '\n\nIMPRESSION:\n' + data.impression;
-                    const html =
-                        '<span class="section-label">FINDINGS</span>' + escapeHtml(data.findings) +
-                        '\n\n<span class="section-label">IMPRESSION</span>' + escapeHtml(data.impression);
-                    addAssistantResponse({ html, plainText, actionType, userText: message,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft });
-                } else if (data.type === 'prelim') {
-                    // The report block renders as the answer; omitted
-                    // incidentals and confirm prompts sit beneath in a muted
-                    // note. History carries both (a follow-up may ask an
-                    // omitted item back in); Copy report takes the block alone.
-                    const notes = data.notes || [];
-                    const reportBody = data.text.replace(/^FINDINGS\/IMPRESSION:\s*/, '');
-                    plainText = data.text + (notes.length ? '\n\n' + notes.join('\n') : '');
-                    let html = '<span class="section-label">FINDINGS/IMPRESSION</span>' + escapeHtml(reportBody);
-                    if (notes.length) {
-                        html += '<div class="prelim-note">' + notes.map(escapeHtml).join('\n') + '</div>';
-                    }
-                    addAssistantResponse({ html, plainText, actionType, userText: message, copyText: data.text,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft });
-                } else if (actionType === 'proofread') {
-                    plainText = data.text;
-                    addAssistantResponse({
-                        html: proofreadHtml(message, data.text),
-                        plainText, actionType, userText: message,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft
-                    });
-                } else if (!actionType || actionType === 'radqa' || actionType === 'ddx') {
-                    // Free text, Quick Rad Question, and Ddx share this render:
-                    // answers may use **bold**; URLs become links (new tabs).
-                    // If the answer already has its own References section, trust that
-                    // curated list; otherwise surface any cited URLs it didn't write out.
-                    const hasOwnRefs = /^\s*(\*\*)?references\b/im.test(data.text);
-                    // Top 3 only — the server already caps this, so the slice is
-                    // belt-and-braces for an older payload
-                    const extraCites = hasOwnRefs ? []
-                        : (data.citations || []).filter(c => c.url && !data.text.includes(c.url)).slice(0, 3);
-                    plainText = data.text.replace(/\*\*(.+?)\*\*/g, '$1');
-                    let html = linkifyEscaped(escapeHtml(data.text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>'));
-                    if (extraCites.length) {
-                        plainText += '\n\nReferences:\n' +
-                            extraCites.map(c => c.url + (c.title ? ' — ' + c.title : '')).join('\n');
-                        html += '\n\n<span class="section-label">REFERENCES</span>' +
-                            extraCites.map(c =>
-                                '<a href="' + escapeHtml(c.url) + '" target="_blank" rel="noopener">' + escapeHtml(c.url) + '</a>' +
-                                (c.title ? ' — ' + escapeHtml(c.title) : '')
-                            ).join('\n');
-                    }
-                    if (data.refs_dropped) {
-                        html += '\n\n<span style="color:#808080; font-size:12px">(Answered without references — the reference search was declined for this question.)</span>';
-                    }
-                    if (data.truncated) {
-                        html += '\n\n<span style="color:#e0a832; font-size:12px">(Answer was cut off at the length limit — ask a follow-up to continue.)</span>';
-                    }
-                    addAssistantResponse({ html, plainText, actionType, userText: message,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft });
-                } else {
-                    plainText = data.text;
-                    addAssistantResponse({ html: escapeHtml(data.text), plainText, actionType, userText: message,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft });
-                }
-
+                const { plainText, refId } = renderAssistReply(data, { actionType, message, userDiv });
                 persistExchange({ userText: shown, assistantText: plainText,
                     actionType: actionType || 'freeform', refId });
             } catch (e) {
@@ -2926,16 +2900,95 @@
             userInput.focus();
         }
 
+        // The /api/assist request for one message. The corner chat sends only
+        // the free-text shape (no action); quick actions add their own fields.
+        function buildAssistBody({ actionType = null, message, includeRefs = false }) {
+            const body = { action: actionType, message, references: includeRefs, template: null };
+            // Blank study type → the server detects it from the notes
+            if (actionType === 'prelim') body.study_type = prelimStudyType.value.trim() || null;
+            return body;
+        }
+
+        // Draw one /api/assist answer into a view (the Assist page by default,
+        // or the corner chat). Returns the plain text to store and the id of
+        // the report that was in context.
+        function renderAssistReply(data, { actionType = null, message, userDiv, view = mainView }) {
+            // The server says which report (if any) was in context
+            const refId = data.referenced_report_id || null;
+            if (refId && userDiv) markReferenced(userDiv, refId);
+            const applyDraft = (refId && data.apply_to_draft && typeof data.text === 'string')
+                ? { reportId: refId, text: data.text } : null;
+            const common = { actionType, userText: message, view,
+                model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft };
+
+            let plainText;
+            if (data.type === 'describe') {
+                plainText = 'FINDINGS:\n' + data.findings + '\n\nIMPRESSION:\n' + data.impression;
+                const html =
+                    '<span class="section-label">FINDINGS</span>' + escapeHtml(data.findings) +
+                    '\n\n<span class="section-label">IMPRESSION</span>' + escapeHtml(data.impression);
+                addAssistantResponse({ html, plainText, ...common });
+            } else if (data.type === 'prelim') {
+                // The report block renders as the answer; omitted
+                // incidentals and confirm prompts sit beneath in a muted
+                // note. History carries both (a follow-up may ask an
+                // omitted item back in); Copy report takes the block alone.
+                const notes = data.notes || [];
+                const reportBody = data.text.replace(/^FINDINGS\/IMPRESSION:\s*/, '');
+                plainText = data.text + (notes.length ? '\n\n' + notes.join('\n') : '');
+                let html = '<span class="section-label">FINDINGS/IMPRESSION</span>' + escapeHtml(reportBody);
+                if (notes.length) {
+                    html += '<div class="prelim-note">' + notes.map(escapeHtml).join('\n') + '</div>';
+                }
+                addAssistantResponse({ html, plainText, copyText: data.text, ...common });
+            } else if (actionType === 'proofread') {
+                plainText = data.text;
+                addAssistantResponse({ html: proofreadHtml(message, data.text), plainText, ...common });
+            } else if (!actionType || actionType === 'radqa' || actionType === 'ddx') {
+                // Free text, Quick Rad Question, and Ddx share this render:
+                // answers may use **bold**; URLs become links (new tabs).
+                // If the answer already has its own References section, trust that
+                // curated list; otherwise surface any cited URLs it didn't write out.
+                const hasOwnRefs = /^\s*(\*\*)?references\b/im.test(data.text);
+                // Top 3 only — the server already caps this, so the slice is
+                // belt-and-braces for an older payload
+                const extraCites = hasOwnRefs ? []
+                    : (data.citations || []).filter(c => c.url && !data.text.includes(c.url)).slice(0, 3);
+                plainText = data.text.replace(/\*\*(.+?)\*\*/g, '$1');
+                let html = linkifyEscaped(escapeHtml(data.text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>'));
+                if (extraCites.length) {
+                    plainText += '\n\nReferences:\n' +
+                        extraCites.map(c => c.url + (c.title ? ' — ' + c.title : '')).join('\n');
+                    html += '\n\n<span class="section-label">REFERENCES</span>' +
+                        extraCites.map(c =>
+                            '<a href="' + escapeHtml(c.url) + '" target="_blank" rel="noopener">' + escapeHtml(c.url) + '</a>' +
+                            (c.title ? ' — ' + escapeHtml(c.title) : '')
+                        ).join('\n');
+                }
+                if (data.refs_dropped) {
+                    html += '\n\n<span style="color:#808080; font-size:12px">(Answered without references — the reference search was declined for this question.)</span>';
+                }
+                if (data.truncated) {
+                    html += '\n\n<span style="color:#e0a832; font-size:12px">(Answer was cut off at the length limit — ask a follow-up to continue.)</span>';
+                }
+                addAssistantResponse({ html, plainText, ...common });
+            } else {
+                plainText = data.text;
+                addAssistantResponse({ html: escapeHtml(data.text), plainText, ...common });
+            }
+            return { plainText, refId };
+        }
+
         // Restored history renders as plain text — no feedback bar (that
         // moment has passed) and no proofread bolding, but links still work.
-        function addStoredAssistantMessage(text) {
+        function addStoredAssistantMessage(text, view = mainView) {
             const div = document.createElement('div');
             div.className = 'message assistant';
             const content = document.createElement('div');
             content.className = 'message-content';
             content.innerHTML = linkifyEscaped(escapeHtml(text));
             div.appendChild(content);
-            chatContainer.appendChild(div);
+            view.el.appendChild(div);
         }
 
         // ==================== Conversation: persistence ====================
@@ -2947,38 +3000,56 @@
         }
 
         // Save an exchange server-side so the conversation survives sessions
-        // and devices. Fire-and-forget: a save failure never blocks the chat.
+        // and devices. A save failure never blocks the chat. The promise is
+        // kept so the OTHER view of the conversation can wait for the write
+        // before it reads the messages back.
+        let pendingPersist = Promise.resolve();
+        let assistStale = false;    // the corner chat added messages the Assist page has not drawn
         function persistExchange({ userText, assistantText, actionType, refId }) {
-            api('/api/assist/messages', { method: 'POST', body: {
+            pendingPersist = api('/api/assist/messages', { method: 'POST', body: {
                 user_text: userText,
                 assistant_text: assistantText,
                 action_type: actionType,
                 referenced_report_id: refId || null
             }}).catch(e => { console.error('History save failed:', e); showToast('Message could not be saved: ' + e.message, 4000); });
+            return pendingPersist;
         }
 
-        // Load the conversation on page open (newest 300 messages; older ones
-        // stay in the database untouched).
-        async function loadConversation() {
+        // Draw the stored conversation into a view (newest 300 messages; older
+        // ones stay in the database untouched). reset: drop what the view
+        // shows first — used when the other view has added to the stream.
+        async function loadConversation(view = mainView, { reset = false } = {}) {
+            await pendingPersist;
             let msgs = [];
             try {
                 const data = await api('/api/assist/messages?limit=300');
                 msgs = data.messages || [];
             } catch (e) {
                 console.error('Chat history load failed:', e);
-                return;
+                return false;
             }
-            if (!msgs.length) return;
-            clearWelcome();
+            if (reset) [...view.el.children].forEach(el => { if (el.id !== 'genCard') el.remove(); });
+            if (!msgs.length) {
+                if (reset && view.main && pendingAction !== 'generate') showWelcome();
+                return true;
+            }
+            clearWelcome(view);
             for (const m of msgs) {
-                if (m.role === 'user') addUserMessage(m.content, m.referenced_report_id);
-                else addStoredAssistantMessage(m.content);
+                if (m.role === 'user') addUserMessage(m.content, m.referenced_report_id, view);
+                else addStoredAssistantMessage(m.content, view);
             }
             // The Generate Report card, if open, stays last in the flow
-            syncGeneratePanel();
-            scrollChat();
+            if (view.main) syncGeneratePanel();
+            scrollChat(view);
+            return true;
         }
         loadConversation();
+        // Back on Assist after the corner chat was used: redraw from the store
+        document.addEventListener('fd:page', async e => {
+            if (e.detail.page !== 'assist' || !assistStale) return;
+            assistStale = false;
+            if (!(await loadConversation(mainView, { reset: true }))) assistStale = true;
+        });
 
         // "Clear conversation" — the replacement for starting a new chat when
         // the context has gone stale. Deletes the messages for good.
@@ -3063,6 +3134,176 @@
             } catch (e) { console.error('Reference load failed:', e); }
         }
         loadReference();
+
+        // ==================== CORNER CHAT ====================
+        // A round button, bottom right, on every page except Assist. The panel
+        // is a second VIEW of a conversation, never a second conversation:
+        // each side registers a provider that fills the dropdown, draws the
+        // stored thread and sends. DR's provider is the Assist conversation
+        // itself (same routes, same messages, same referenced report); the IR
+        // provider is registered by the IR workspace.
+        const miniFab = document.getElementById('miniFab');
+        const miniPanel = document.getElementById('miniPanel');
+        const miniSelect = document.getElementById('miniSelect');
+        const miniInput = document.getElementById('miniInput');
+        const miniLogEl = document.getElementById('miniLog');
+        const miniView = { el: miniLogEl, scroller: miniLogEl, main: false };
+        const miniProviders = {};
+        let miniOpen = false, miniBusy = false, miniSeq = 0;
+        const miniProvider = () => miniProviders[uiMode] || null;
+        const miniAvailable = () => currentPage !== 'assist' && !!miniProvider();
+
+        function miniEmpty(text) {
+            miniLogEl.innerHTML = '';
+            const d = document.createElement('div');
+            d.className = 'mini-empty';
+            d.textContent = text;
+            miniLogEl.appendChild(d);
+        }
+        // Redraw the panel from the store: dropdown, sub-line, thread
+        async function miniRefresh() {
+            const p = miniProvider();
+            if (!p || !miniOpen) return;
+            const seq = ++miniSeq;
+            document.getElementById('miniSub').textContent = p.sub;
+            miniSelect.setAttribute('aria-label', p.selectLabel);
+            miniInput.placeholder = p.placeholder || 'Ask a question';
+            try {
+                const options = await p.options();
+                if (seq !== miniSeq) return;
+                miniSelect.innerHTML = options.html;
+                miniSelect.value = options.value;
+                miniSelect.disabled = !!options.disabled;
+                await p.load(() => seq === miniSeq);
+            } catch (e) {
+                if (seq === miniSeq) miniEmpty('Could not load the chat: ' + e.message);
+            }
+        }
+        function miniSync() {
+            const on = miniAvailable();
+            miniFab.hidden = !on;
+            const show = on && miniOpen;
+            const was = !miniPanel.hidden;
+            miniPanel.hidden = !show;
+            miniFab.setAttribute('aria-expanded', show);
+            if (show && (!was || miniPanel.dataset.mode !== uiMode || miniPanel.dataset.page !== currentPage)) {
+                miniPanel.dataset.mode = uiMode;
+                miniPanel.dataset.page = currentPage;
+                miniRefresh();
+            }
+        }
+        function miniToggle(open) {
+            miniOpen = open;
+            miniSync();
+            if (open && !miniPanel.hidden) miniInput.focus();
+        }
+        miniFab.addEventListener('click', () => miniToggle(!miniOpen));
+        document.getElementById('miniClose').addEventListener('click', () => miniToggle(false));
+        document.addEventListener('fd:page', miniSync);
+        miniSelect.addEventListener('change', async () => {
+            const p = miniProvider();
+            if (!p) return;
+            try { await p.select(miniSelect.value); }
+            catch (e) { showToast(e.message, 4000); }
+            miniRefresh();
+        });
+        async function miniSend() {
+            const p = miniProvider();
+            const text = miniInput.value.trim();
+            if (!p || !text || miniBusy) return;
+            miniBusy = true;
+            document.getElementById('miniSend').disabled = true;
+            miniInput.value = '';
+            miniInput.style.height = '';
+            try { await p.send(text); }
+            finally {
+                miniBusy = false;
+                document.getElementById('miniSend').disabled = false;
+                if (!miniPanel.hidden) miniInput.focus();
+            }
+        }
+        document.getElementById('miniSend').addEventListener('click', miniSend);
+        miniInput.addEventListener('keydown', e => {
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); miniSend(); }
+        });
+        miniInput.addEventListener('input', () => {
+            miniInput.style.height = 'auto';
+            miniInput.style.height = Math.min(miniInput.scrollHeight + 2, 110) + 'px';
+        });
+        // Used by the IR workspace to plug its patient chat into the same panel
+        window.FDMini = {
+            register: (mode, provider) => { miniProviders[mode] = provider; miniSync(); },
+            refresh: miniRefresh, view: miniView, empty: miniEmpty,
+            isOpen: () => !miniPanel.hidden
+        };
+
+        // ---- DR provider: the Assist conversation ----
+        // The report open on Draft or Final, if any (the page decides)
+        function openReportId() {
+            if (currentPage === 'draft') return (loadedReport && loadedReport.id) || null;
+            if (currentPage === 'final') return (finalReport && finalReport.id) || null;
+            return null;
+        }
+        let miniAutoRef = null;     // the open report last preselected, so an explicit "No report" sticks
+        miniProviders.dr = {
+            sub: 'Assist conversation · pick a recent scan to refer to',
+            selectLabel: 'Referenced report',
+            async options() {
+                // With a report open on Draft or Final, that report is the reference
+                const openId = openReportId();
+                if (openId && openId !== miniAutoRef) {
+                    miniAutoRef = openId;
+                    if (!attachedRef || attachedRef.id !== openId) {
+                        try { await setReference(openId); } catch (e) { /* no FINDINGS/IMPRESSION: leave the reference as it is */ }
+                    }
+                }
+                const reports = (await api('/api/reports?limit=10')).reports || [];
+                const label = r => (r.study_type || 'Report') + ' · ' + fmtRefTime(r.created_at);
+                const rows = reports.map(r => ({ id: r.id, label: label(r) }));
+                // The attached report stays selectable even when it is older than the ten shown
+                if (attachedRef && !rows.some(r => r.id === attachedRef.id)) {
+                    rows.push({ id: attachedRef.id, label: label(attachedRef) });
+                }
+                return {
+                    html: '<option value="">No report</option>' + rows.map(r =>
+                        '<option value="' + escapeHtml(r.id) + '">' + escapeHtml(r.label) + '</option>').join(''),
+                    value: attachedRef ? attachedRef.id : ''
+                };
+            },
+            // Same call as attaching on Assist, so both views stay in step
+            select: id => setReference(id || null),
+            async load(current) {
+                await pendingPersist;
+                const data = await api('/api/assist/messages?limit=300');
+                if (!current()) return;
+                const msgs = data.messages || [];
+                if (!msgs.length) {
+                    return miniEmpty('This is the Assist conversation in a smaller box. Anything asked here shows up on the Assist tab, and the other way round.');
+                }
+                miniLogEl.innerHTML = '';
+                for (const m of msgs) {
+                    if (m.role === 'user') addUserMessage(m.content, m.referenced_report_id, miniView);
+                    else addStoredAssistantMessage(m.content, miniView);
+                }
+                scrollChat(miniView);
+            },
+            // Free text only: quick actions and Generate Report stay on Assist
+            async send(text) {
+                const userDiv = addUserMessage(text, null, miniView);
+                const loading = addLoadingMessage('Thinking…', miniView);
+                try {
+                    const data = await api('/api/assist', { method: 'POST', body: buildAssistBody({ message: text }) });
+                    loading.remove();
+                    const { plainText, refId } = renderAssistReply(data, { message: text, userDiv, view: miniView });
+                    assistStale = true;
+                    await persistExchange({ userText: text, assistantText: plainText, actionType: 'freeform', refId });
+                } catch (e) {
+                    loading.querySelector('.message-content').innerHTML =
+                        '<span style="color:#dc7a7a">⚠️ ' + escapeHtml(e.message) + '</span>';
+                }
+            }
+        };
+        miniSync();
 
         // ---- Picker: shift first (active one preselected), then its reports ----
         const refModal = document.getElementById('refModal');

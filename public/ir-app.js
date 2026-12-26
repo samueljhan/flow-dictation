@@ -70,23 +70,32 @@
 
     // ---- Start new shift (the rail's button and the List's) ----
     // The same dialog component as DR's Start New Shift, with one choice:
-    // continue from the previous list (the current shift's patients, ready /
-    // pending / indeterminate ticked, deferred / signed off unticked) or start
-    // a new, empty one. With no previous shift there is nothing to choose, so
-    // an empty list starts straight away. No date, no Day/Night: the server
-    // records those from the clock.
+    // continue from the previous list or start a new, empty one. The previous
+    // list is the current shift's patients — or, before the first shift, every
+    // patient there is — with ready / pending / indeterminate ticked and
+    // deferred / signed off unticked. Under it, collapsed, are earlier
+    // patients opened in the past two weeks, all unticked. Only when there is
+    // no patient at all does an empty list start without asking. No date, no
+    // Day/Night: the server records those from the clock.
     const sm = { modal: $('irShiftModal'), lead: $('irShiftLead'), carry: $('irShiftCarry'), create: $('irShiftCreate'), empty: $('irShiftEmpty'), cancel: $('irShiftCancel') };
-    const shiftUi = { groups: [], checked: new Set(), busy: false, error: '' };
+    const shiftUi = { groups: [], earlier: [], earlierOpen: false, checked: new Set(), busy: false, error: '' };
     const count = n => n + ' ' + (n === 1 ? 'patient' : 'patients');
+    // One row everywhere in the dialog: last name and MRN, then procedure and status
+    const carryRow = p => `<label class="carry-row"><input type="checkbox" data-carry="${esc(p.id)}"${shiftUi.checked.has(p.id) ? ' checked' : ''}>` +
+        `<span class="nm">${esc(p.last || p.mrn ? [p.last, p.mrn].filter(Boolean).join(' · ') : p.record_no)}</span>` +
+        `<span class="pr">${esc(p.procedure)} · ${esc(p.status_label)}${p.complete ? ' · done' : ''}</span></label>`;
     function renderShiftModal() {
-        const g = shiftUi.groups, any = g.length > 0;
+        const g = shiftUi.groups, e = shiftUi.earlier, any = g.length > 0 || e.length > 0;
         sm.lead.textContent = any ? 'Continue from the previous list, or start a new one.' : 'The previous list has no patients to continue with.';
         sm.carry.innerHTML = (shiftUi.error ? `<p class="err">${esc(shiftUi.error)}</p>` : '') + (any
             ? '<div class="carry-head">Continue from the previous list</div><div class="carry-list">' +
-                g.map(grp => `<div class="carry-group"><div class="carry-status"><span class="pill ${sClass(grp.status)}">${esc(grp.label)}</span></div>` +
-                    grp.patients.map(p => `<label class="carry-row"><input type="checkbox" data-carry="${esc(p.id)}"${shiftUi.checked.has(p.id) ? ' checked' : ''}><span class="nm">${esc(p.name)}</span><span class="pr">${esc(p.record_no)} · ${esc(p.procedure)}${p.complete ? ' · done' : ''}</span></label>`).join('') + '</div>').join('') +
+                (g.length ? g.map(grp => `<div class="carry-group"><div class="carry-status"><span class="pill ${sClass(grp.status)}">${esc(grp.label)}</span></div>` +
+                    grp.patients.map(carryRow).join('') + '</div>').join('') : '<p>The previous list is empty.</p>') +
+                (e.length ? `<details class="carry-earlier" id="irShiftEarlier"${shiftUi.earlierOpen ? ' open' : ''}><summary>Earlier patients (${e.length})</summary><div class="carry-group">${e.map(carryRow).join('')}</div></details>` : '') +
                 '</div><p>Patients you leave unticked stay in the Workbook.</p>'
             : '');
+        const earlier = $('irShiftEarlier');
+        if (earlier) earlier.addEventListener('toggle', () => { shiftUi.earlierOpen = earlier.open; });
         sm.create.hidden = !any;
         sm.create.textContent = 'Start shift with ' + count(shiftUi.checked.size);
         sm.create.disabled = sm.empty.disabled = shiftUi.busy;
@@ -113,10 +122,10 @@
     async function startNewShift() {
         if (shiftUi.busy) return;
         try {
-            const cur = (await call('/shifts/current')).shift;
-            if (!cur) return postShift([]);              // no previous list: nothing to choose
-            const groups = (await call('/shifts/' + cur.id + '/candidates')).groups || [];
-            shiftUi.groups = groups; shiftUi.error = '';
+            const offer = await call('/shifts/current');
+            const groups = offer.groups || [], earlier = offer.earlier || [];
+            if (!offer.shift && !groups.length && !earlier.length) return postShift([]);     // no patients at all: nothing to choose
+            Object.assign(shiftUi, { groups, earlier, earlierOpen: false, error: '' });
             shiftUi.checked = new Set(groups.flatMap(g => g.patients.filter(p => p.checked).map(p => p.id)));
             renderShiftModal();
             sm.modal.classList.add('active');

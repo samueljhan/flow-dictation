@@ -96,11 +96,21 @@ The DDL in force is in `supabase.sql` and mirrored in `ensureIrSchema()` in
   matches one by MRN moves them onto the current shift.
 - **Start New Shift.** The only shift control: one button (DR's `.ghost`
   class and wording) at the top of the rail and in the List header. It opens
-  DR's modal component with one choice: continue from the previous list
-  (the current shift's patients; ready, pending and indeterminate ticked,
-  deferred and signed off unticked) or start a new, empty list. With no
-  previous shift it starts an empty list without asking. Nothing is deleted.
-  No shift line, date or Day/Night is shown on the IR pages.
+  DR's modal component with one choice: continue from the previous list or
+  start a new, empty list. The previous list is the current shift's
+  patients, or, before the first shift, every patient there is (ready,
+  pending and indeterminate ticked; deferred and signed off unticked). Under
+  it a collapsed "Earlier patients (n)" group lists patients who are not on
+  the current shift and were opened or filed to in the past 14 days, all
+  unticked; ticking one carries it over like any other. De-identified
+  patients are in neither list and never move. The dialog is skipped only
+  when there is no patient at all. Nothing is deleted. No shift line, date
+  or Day/Night is shown on the IR pages.
+- **Last opened.** `ir_patients.opened_ct/iv/tag` holds the time a patient
+  was last opened or filed to, encrypted with `IR_KEY` like every other time
+  on a patient row; it only decides who counts as an earlier patient. A row
+  from before the column existed falls back to the time of its latest
+  filing. De-identifying clears it.
 - **Shift date and type.** Recorded automatically, never asked for:
   `shift_date` and `shift_type` (Day from 6 to 18, else Night) come from the
   clock in America/New_York. The date appears only in the Workbook, as a

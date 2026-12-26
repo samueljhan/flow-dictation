@@ -650,21 +650,48 @@ test('IR workspace', { skip: harness.skip }, async t => {
     const everyone = await ids();
     assert.equal(everyone.length, 5);
     // Before the first shift: no shift, and every patient shows
-    assert.equal((await h.api('GET /api/ir/shifts/current')).body.shift, null);
-    assert.equal((await h.api('POST /api/ir/shifts', { carry_patient_ids: [pid] })).status, 400);       // no previous list to continue from
+    const names = offer => ({ groups: offer.groups.map(g => [g.status, g.checked, g.patients.map(x => x.last).join('; ')]), earlier: offer.earlier.map(x => x.last) });
+    const deid = (await h.db.many(`select id from ir_patients where scrubbed`)).map(x => x.id);
+    assert.deepEqual(deid, [pid]);
+    const allIds = (await h.db.many(`select id from ir_patients`)).map(x => x.id);
+    assert.equal(allIds.length, 5);                                                         // four with identifiers + the de-identified one
+    // The first press of Start New Shift: with no shift yet, the patients there
+    // are ARE the previous list — same defaults, nobody under "earlier", and the
+    // de-identified patient is not offered.
+    const offer0 = (await h.api('GET /api/ir/shifts/current')).body;
+    assert.equal(offer0.shift, null);
+    assert.deepEqual(offer0.earlier, []);
+    const order = ['ready', 'pending', 'indeterminate', 'deferred', 'signed_off'];
+    assert.deepEqual(offer0.groups.map(g => g.status), order.filter(k => offer0.groups.some(g => g.status === k)));
+    const offered0 = offer0.groups.flatMap(g => g.patients);
+    assert.deepEqual(offered0.map(x => x.last).sort(), ['', 'Delacroix', 'Okonkwo', 'Whitlock']);        // one was filed by MRN alone
+    assert.ok(!offered0.some(x => x.id === pid));
+    assert.ok(offered0.every(x => x.checked === ['ready', 'pending', 'indeterminate'].includes(x.status) && /^IR-\d{4}$/.test(x.record_no) && x.mrn && x.procedure && x.status_label));
+    assert.ok(!/\d{4}-\d{2}-\d{2}/.test(JSON.stringify({ g: offer0.groups, e: offer0.earlier })));   // no dates in the offer
     assert.equal((await h.api('POST /api/ir/shifts', { carry_patient_ids: ['nope'] })).status, 400);
 
-    // The first shift starts empty: earlier patients keep no shift and nothing is deleted.
-    // A date or type sent by the client is ignored.
+    // Start the first shift with one of them ticked (plus the de-identified id,
+    // which never moves). A date or type sent by the client is ignored.
+    const kept = offered0.find(x => x.last === 'Okonkwo').id;
     const before = ny();
-    const first = await h.api('POST /api/ir/shifts', { shift_date: '2001-01-01', shift_type: 'Night', carry_patient_ids: [] });
+    const first = await h.api('POST /api/ir/shifts', { shift_date: '2001-01-01', shift_type: 'Night', carry_patient_ids: [kept, pid] });
     const after = ny();
     assert.equal(first.status, 200);
-    assert.deepEqual([first.body.carried, first.body.patients.length], [0, 0]);
+    assert.deepEqual([first.body.carried, first.body.patients.map(x => x.name), first.body.shift.carried_from_shift_id], [1, ['Okonkwo, Adaeze'], null]);
+    assert.equal((await h.db.one(`select shift_id from ir_patients where id = $1`, [pid])).shift_id, null);
+    const firstCarry = await h.db.one(`select via, from_shift_id from ir_plan_events where patient_id = $1 order by id desc limit 1`, [kept]);
+    assert.deepEqual([firstCarry.via, firstCarry.from_shift_id], ['carry_over', null]);      // carried from before any shift
+    // The four left behind are now "earlier patients": recent, so offered, unticked
+    const offer1 = (await h.api('GET /api/ir/shifts/current')).body;
+    assert.deepEqual([offer1.groups.map(g => g.patients.length), offer1.earlier.length, offer1.earlier.every(x => x.checked === false)], [[1], 3, true]);
+    assert.ok(!offer1.earlier.some(x => x.id === pid));
+    // Start over empty for the rest of this test: Okonkwo goes back to being an earlier patient
+    await h.db.query(`update ir_patients set shift_id = null`);
+    await h.db.query(`update ir_shifts set started_at = started_at - interval '1 hour'`);
+    assert.deepEqual([(await ids()).length, first.body.patients.length], [0, 1]);
     assert.ok([before.date, after.date].includes(first.body.shift.shift_date));
     assert.ok([before.type, after.type].includes(first.body.shift.shift_type));
     assert.deepEqual(Object.keys(first.body.shift).sort(), ['carried_from_shift_id', 'id', 'shift_date', 'shift_type']);
-    assert.deepEqual(await ids(), []);
     // There is no "All patients" view (?all=1 is ignored); they stay in the Workbook, off the shift
     const listed = (await h.api('GET /api/ir/patients?all=1')).body;
     assert.deepEqual([listed.patients.length, listed.shift.id], [0, first.body.shift.id]);
@@ -698,32 +725,48 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.deepEqual([cur.id, cur.shift_date], [first.body.shift.id, '2026-12-26']);
     // Its patients, grouped green, yellow, white, red, gray. Green, yellow and
     // white come ticked; red and gray are listed unticked.
-    const cand = (await h.api('GET /api/ir/shifts/' + cur.id + '/candidates')).body;
-    assert.deepEqual(cand.groups.map(g => [g.status, g.checked, g.patients.map(x => x.name).join('; ')]), [
-      ['ready', true, 'Abara, Nkem'], ['pending', true, 'Brandt, Ilse'], ['indeterminate', true, 'Castell, Ruy'],
-      ['deferred', false, 'Delacroix, Jean; Dvorak, Mila'], ['signed_off', false, 'Eze, Chidi']]);
-    assert.ok(cand.groups.every(g => g.patients.every(x => x.checked === g.checked && /^IR-\d{4}$/.test(x.record_no) && x.procedure)));
-    assert.equal((await h.api('GET /api/ir/shifts/999999/candidates')).status, 404);
-
-    // Continue with the defaults minus one green, plus one red ticked by hand.
-    // An id that is not on the previous list is ignored.
+    const offer = (await h.api('GET /api/ir/shifts/current')).body;
+    assert.deepEqual(names(offer).groups, [
+      ['ready', true, 'Abara'], ['pending', true, 'Brandt'], ['indeterminate', true, 'Castell'],
+      ['deferred', false, 'Delacroix; Dvorak'], ['signed_off', false, 'Eze']]);
+    assert.ok(offer.groups.every(g => g.patients.every(x => x.checked === g.checked && /^IR-\d{4}$/.test(x.record_no) && x.procedure)));
+    // Under it, the earlier patients: not on the current shift, not
+    // de-identified, opened in the past 14 days. All unticked, no dates.
     const stranger = (await h.db.one(`select patient_id from ir_inputs where month = '2026-12' and patient_id not in (select id from ir_patients where shift_id is not null) order by id desc limit 1`)).patient_id;
     assert.equal((await h.api('GET /api/ir/patients/' + stranger)).body.patient.name.display, 'Okonkwo, Adaeze');
+    assert.deepEqual(offer.earlier.map(x => [x.last, x.checked]).sort(), [['', false], ['Okonkwo', false], ['Whitlock', false]]);
+    assert.ok(!offer.earlier.some(x => x.id === pid));                                       // never the de-identified one
+    assert.ok(!/\d{4}-\d{2}-\d{2}/.test(JSON.stringify({ g: offer.groups, e: offer.earlier })));
+    // One of them was last opened three weeks ago: no longer offered. The time
+    // is stored encrypted; the row holds no date.
+    const stale = offer.earlier.find(x => x.last === '').id;
+    assert.match(irstore.decryptJson(...Object.values(await h.db.one(`select opened_ct, opened_iv, opened_tag from ir_patients where id = $1`, [stranger]))).at, /^\d{4}-\d{2}-\d{2}T/);
+    await h.db.query(`update ir_patients set opened_ct = $2, opened_iv = $3, opened_tag = $4 where id = $1`, [stale, ...irstore.sealAt(new Date(Date.now() - 21 * 86400000).toISOString())]);
+    assert.deepEqual((await h.api('GET /api/ir/shifts/current')).body.earlier.map(x => x.last).sort(), ['Okonkwo', 'Whitlock']);
+    // ...and opening them again brings them back
+    await h.api('GET /api/ir/patients/' + stale + '?open=1');
+    assert.equal((await h.api('GET /api/ir/shifts/current')).body.earlier.length, 3);
+    await h.db.query(`update ir_patients set opened_ct = $2, opened_iv = $3, opened_tag = $4 where id = $1`, [stale, ...irstore.sealAt(new Date(Date.now() - 21 * 86400000).toISOString())]);
+
+    // Continue with the defaults minus one green, plus one red ticked by hand,
+    // plus one earlier patient ticked. The de-identified id never moves.
+    const evBefore = (await h.db.one(`select coalesce(max(id), 0)::int as m from ir_plan_events`)).m;
     const quiet = h.mark(), redactions = h.calls.redact.length;
-    const next = await h.api('POST /api/ir/shifts', { carry_patient_ids: [B, C, D, stranger] });
+    const next = await h.api('POST /api/ir/shifts', { carry_patient_ids: [B, C, D, stranger, pid] });
     assert.deepEqual([h.since(quiet).length, h.calls.redact.length], [0, redactions]);      // starting a shift calls no model
     assert.equal(next.status, 200);
-    assert.deepEqual([next.body.carried, next.body.shift.carried_from_shift_id], [3, cur.id]);
+    assert.deepEqual([next.body.carried, next.body.shift.carried_from_shift_id], [4, cur.id]);
     assert.notEqual(next.body.shift.id, cur.id);
-    assert.deepEqual(await ids(), ['Brandt, Ilse', 'Castell, Ruy', 'Dvorak, Mila']);
-    // Unticked ones stay on the old shift; the stranger stays where it was
+    assert.deepEqual(await ids(), ['Brandt, Ilse', 'Castell, Ruy', 'Dvorak, Mila', 'Okonkwo, Adaeze']);
+    // Unticked ones stay where they were: on the old shift, or on none (the other earlier patients)
     const where = Object.fromEntries((await h.db.many(`select id, shift_id from ir_patients`)).map(x => [x.id, x.shift_id === null ? null : Number(x.shift_id)]));
-    assert.deepEqual([A, B, C, D, E, O, stranger].map(x => where[x]),
-      [cur.id, next.body.shift.id, next.body.shift.id, next.body.shift.id, cur.id, cur.id, null]);
-    // Each carried patient has a plan event pointing at the shift it came from
-    const ev = await h.db.many(`select patient_id, status, via, from_shift_id, month from ir_plan_events where via = 'carry_over' order by id`);
-    assert.deepEqual(ev.map(x => x.patient_id).sort(), [B, C, D].sort());
-    assert.ok(ev.every(x => Number(x.from_shift_id) === cur.id && x.month === next.body.shift.shift_date.slice(0, 7)));
+    assert.deepEqual([A, B, C, D, E, O, stranger, stale, pid].map(x => where[x]),
+      [cur.id, next.body.shift.id, next.body.shift.id, next.body.shift.id, cur.id, cur.id, next.body.shift.id, null, null]);
+    // Each carried patient has a plan event pointing at the shift it came from (none for the earlier patient)
+    const ev = await h.db.many(`select patient_id, status, via, from_shift_id, month from ir_plan_events where via = 'carry_over' and id > $1 order by id`, [evBefore]);
+    assert.deepEqual(ev.map(x => x.patient_id).sort(), [B, C, D, stranger].sort());
+    assert.ok(ev.every(x => (x.patient_id === stranger ? x.from_shift_id === null : Number(x.from_shift_id) === cur.id) && x.month === next.body.shift.shift_date.slice(0, 7)));
+    await h.db.query(`update ir_patients set shift_id = null where id = $1`, [stranger]);    // back off the list, for the counts below
     assert.equal(ev.find(x => x.patient_id === D).status, 'deferred');
     assert.equal((await h.api('GET /api/ir/patients/' + B)).body.patient.overview.stale, true);
 
@@ -762,9 +805,10 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.equal(Number((await h.db.one(`select shift_id from ir_patients where id = $1`, [C])).shift_id), next.body.shift.id);
     // No unique rule on the date is left in the schema
     assert.equal((await h.db.one(`select count(*)::int as n from pg_constraint where conrelid = 'ir_shifts'::regclass and contype = 'u'`)).n, 0);
-    // The previous list is the current shift only: patients left on older shifts are not offered again
-    const offeredNow = (await h.api('GET /api/ir/shifts/' + third.body.shift.id + '/candidates')).body;
+    // The previous list is the current shift's; the ones left on older shifts are under "earlier", unticked
+    const offeredNow = (await h.api('GET /api/ir/shifts/current')).body;
     assert.deepEqual(offeredNow.groups.map(g => [g.status, g.checked, g.patients.length]), [['pending', true, 1], ['deferred', false, 1]]);
+    assert.deepEqual(offeredNow.earlier.map(x => x.last).sort(), ['Abara', 'Castell', 'Delacroix', 'Eze', 'Okonkwo', 'Whitlock']);
 
     // "Start a new list": empty, and the previous list keeps its patients
     const empty = await h.api('POST /api/ir/shifts', { carry_patient_ids: [] });
@@ -804,8 +848,12 @@ test('IR workspace', { skip: harness.skip }, async t => {
     }
     assert.ok(mine.length > 200);
     assert.deepEqual([...leaks(mine), ...fullDates(mine)], []);
-    // Off every list now (the Workbook still has them, with a month where the shift date was)
+    // Off every list now (the Workbook still has them, with a month where the shift date was),
+    // and offered by Start New Shift in neither group
     assert.deepEqual(await ids(), []);
+    const afterDeid = (await h.api('GET /api/ir/shifts/current')).body;
+    assert.ok(![...afterDeid.groups.flatMap(g => g.patients), ...afterDeid.earlier].some(x => x.id === B || x.id === pid));
+    assert.equal((await h.db.one(`select count(opened_ct)::int as n from ir_patients where scrubbed`)).n, 0);
     const book = (await h.api('GET /api/ir/workbook')).body.patients;
     assert.deepEqual([book.find(x => x.id === B).shift_date, book.find(x => x.id === B).shift_month], ['', month]);
     assert.equal(book.find(x => x.id === A).shift_date, '2026-12-26');                      // the Workbook's plain date column

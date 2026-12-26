@@ -197,3 +197,7 @@
 /* Three buttons where DR's dialog has two: let the row wrap instead of the labels */
 .modal.irw .modal-buttons { flex-wrap: wrap; }
 .modal.irw .modal-buttons button { white-space: nowrap; }
+/* Earlier patients: collapsed under the carry-over list */
+.irw .carry-earlier { border-top: 1px solid var(--line2); padding-top: 8px; }
+.irw .carry-earlier summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); }
+.irw .carry-earlier[open] summary { margin-bottom: 6px; }

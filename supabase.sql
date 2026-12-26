@@ -543,6 +543,11 @@ create table if not exists ir_patients (
 -- For a database created before shifts and the 'indeterminate' status
 alter table ir_patients add column if not exists shift_id bigint references ir_shifts(id) on delete set null;
 alter table ir_patients add column if not exists shift_month text;   -- 'YYYY-MM' of the last shift, kept when de-identifying nulls shift_id
+-- When the patient was last opened or filed to, encrypted like every other time ({at}); it only
+-- decides who is recent enough to be offered as an earlier patient when a shift starts.
+alter table ir_patients add column if not exists opened_ct bytea;
+alter table ir_patients add column if not exists opened_iv bytea;
+alter table ir_patients add column if not exists opened_tag bytea;
 alter table ir_patients alter column status set default 'indeterminate';
 alter table ir_patients drop constraint if exists ir_patients_status_check;
 alter table ir_patients add constraint ir_patients_status_check check (status in ('ready', 'pending', 'indeterminate', 'deferred', 'signed_off'));

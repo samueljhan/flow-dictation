@@ -120,6 +120,12 @@
         }
         mini().appendChild(chips);
     }
+    // "Whitlock, Marian · 48213377 · G tube · Ready", from the decrypted
+    // identifiers. When they cannot be read (de-identified, key gone) the
+    // server sends the record number as the name and no MRN, so the label
+    // falls back to "IR-0007 · G tube · Ready". For the screen only: the chat
+    // request carries the patient's id, never this text.
+    const patientLabel = p => [p.name, p.deidentified ? '' : p.mrn, p.procedure, STATUS[p.status]].filter(Boolean).join(' · ');
     let chatBusy = false;
     const provider = {
         sub: 'also sees the list, the schedule and recent pastes',
@@ -132,7 +138,7 @@
             if (!rows.length) return { html: '<option value="">' + (IR.shift ? 'No patients on this shift' : 'No patients yet') + '</option>', value: '', disabled: true };
             if (!IR.sel || !rows.some(p => p.id === IR.sel)) await openPatient(rows[0].id, { touch: false });
             return {
-                html: rows.map(p => '<option value="' + esc(p.id) + '">' + esc(p.name + ' · ' + STATUS[p.status]) + '</option>').join(''),
+                html: rows.map(p => window.FDMiniOption(p.id, patientLabel(p))).join(''),
                 value: IR.sel
             };
         },

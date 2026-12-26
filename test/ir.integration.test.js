@@ -355,6 +355,29 @@ test('IR workspace', { skip: harness.skip }, async t => {
     const storedAnswer = await h.db.one(`select content_redacted from ir_chat_messages where patient_id = $1 and role = 'assistant'`, [pid]);
     assert.match(storedAnswer.content_redacted, /^\[NAME_\d+\] is scheduled for Tue \[DATE_\d+\]\./);   // a date token, not an offset that goes stale
     assert.deepEqual(await restLeaks(), []);
+    // The dropdown labels each patient by name and MRN, decrypted for the screen.
+    // Neither is in the request body the chat sends the model (system or
+    // message) nor in anything it logs.
+    const shownRows = (await h.api('GET /api/ir/patients')).body.patients;
+    assert.deepEqual(shownRows.map(x => [x.name, x.mrn]).sort(), [['Delacroix, Jean', '70551234'], ['Whitlock, Marian', '48213377']]);
+    const logged = [], real = { log: console.log, warn: console.warn, error: console.error };
+    for (const k of Object.keys(real)) console[k] = (...a) => { logged.push(a.map(String).join(' ')); };
+    let asked;
+    const ml = h.mark();
+    try {
+      asked = await h.api('POST /api/ir/chat', { patient_id: pid, message: 'Anything outstanding for this patient and the rest of the list?', today: TODAY });
+    } finally { Object.assign(console, real); }
+    assert.equal(asked.status, 200);
+    const bodies = h.since(ml).map(c => c.system + '\n' + c.message).join('\n');
+    assert.match(bodies, /=== WORKUP LIST/);
+    for (const row of shownRows) {
+      const [last, first] = row.name.split(', ');
+      for (const id of [row.name, last, first, row.mrn]) {
+        assert.ok(!bodies.includes(id), `the chat request to the model contains "${id}"`);
+        assert.ok(!logged.join('\n').includes(id), `a log line contains "${id}"`);
+      }
+    }
+    assert.ok(logged.some(l => l.startsWith('[ir] chat: ')));
     // The other patient's thread is its own
     const other = (await h.api('GET /api/ir/patients')).body.patients.find(x => x.id !== pid);
     assert.deepEqual((await h.api('GET /api/ir/chat?patient_id=' + other.id)).body.messages, []);

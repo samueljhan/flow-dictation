@@ -316,8 +316,10 @@ function planLines(p, proc, ref) {
 // The one-line plan the Brief summary and the List end with
 function planShort(p, proc, ref) {
   const f = p.facts, s = p.status, c = String(f.plan.comment || '').trim().replace(/[.]$/, '');
+  const set = !!(proc.key || proc.custom), name = set ? proc.short_name : 'procedure';
   if (procActive(p)) {
-    const bits = [`${proc.short_name} ${s === 'ready' ? v(f.plan.date) : 'pending suite availability'}`,
+    const when = s === 'ready' ? v(f.plan.date) : 'pending suite availability';
+    const bits = [set ? `${name} ${when}` : `procedure not set, ${when}`,
       p.sedation === 'Local only' ? 'local only, no NPO' : `${lc(p.sedation || 'Moderate')} sedation, NPO at MN`];
     if (proc.bleeding_risk === 'high') { bits.push('needs INR/CBC'); f.meds.forEach(m => bits.push(`hold ${m} ${holdOf(ref, m)}`)); }
     else if (proc.bleeding_risk === 'low' && f.meds.length) bits.push(`no hold for ${f.meds.join('/')}`);
@@ -326,8 +328,8 @@ function planShort(p, proc, ref) {
     const who = f.capacity === 'yes' ? 'patient' : (f.contact.name ? `${f.contact.rel} ${f.contact.name} ${f.contact.phone}`.trim() : '***');
     return bits.join(', ') + '. ' + (p.consented ? `Consented (${f.capacity === 'yes' ? 'patient' : v(f.contact.name)}).` : `Needs consent (${who}).`);
   }
-  if (s === 'deferred') return `no ${proc.short_name} for now${c ? ', ' + c : ''}. Re-contact for ${(proc.brief_op || {}).recontact_for || 'any change in clinical status'}.`;
-  if (p.outpatient) return `${proc.short_name} as outpatient, appointment before discharge.${c ? ' ' + c + '.' : ''} IR signed off.`;
+  if (s === 'deferred') return `no ${name} for now${c ? ', ' + c : ''}. Re-contact for ${(proc.brief_op || {}).recontact_for || 'any change in clinical status'}.`;
+  if (p.outpatient) return `${name} as outpatient, appointment before discharge.${c ? ' ' + c + '.' : ''} IR signed off.`;
   return `no IR intervention.${c ? ' ' + c + '.' : ''} IR signed off.`;
 }
 // What the rules say about this patient, one fact per line. Feeds the

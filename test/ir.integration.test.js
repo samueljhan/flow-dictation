@@ -340,6 +340,31 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.deepEqual([rows[1].name, rows[1].status], ['Whitlock, Marian', 'ready']);
   });
 
+  await t.test('list: one row per patient, and the brief summary follows the filed data and the status', async () => {
+    const rows = () => h.api('GET /api/ir/patients').then(r => r.body.patients);
+    let list = await rows();
+    const mine = list.find(x => x.id === pid), other = list.find(x => x.id !== pid);
+    // The Brief summary built earlier went stale when the plan changed, so the rule line stands in
+    assert.match(mine.blurb, /^Whitlock, Marian 48213377 — 78 yo F w\/ left MCA stroke and dysphagia\. plt 198, INR 1\.4 \(12\/24\/2026\)\. On apixaban\. Plan: G tube 12\/29\/2026, moderate sedation, NPO at MN, needs INR\/CBC, hold apixaban 4 doses/);
+    assert.match(mine.blurb, /Needs consent \(daughter Karen Whitlock 555-201-8890\)\.$/);
+    assert.deepEqual([mine.status, mine.procedure, mine.flags, mine.needed], ['ready', 'G tube', 0, 2]);
+    assert.match(other.blurb, /^Delacroix, Jean 70551234 — 61 yo\. Plan: procedure not set, pending suite availability/);
+
+    // Status changes show up at once, with no model call
+    const m = h.mark();
+    await h.api('PUT /api/ir/patients/' + other.id, { status: 'deferred', comment: 'febrile, on pressors', via: 'status_button', today: TODAY });
+    list = await rows();
+    assert.match(list.find(x => x.id === other.id).blurb, /Plan: no procedure for now, febrile, on pressors\. Re-contact for any change in clinical status\.$/);
+    await h.api('PUT /api/ir/patients/' + other.id, { status: 'pending', comment: '', today: TODAY });
+    assert.equal(h.since(m).filter(c => !/redact/.test(c.label || '')).length, 0);
+
+    // Once the Brief summary is rebuilt for the current data, the list shows it
+    await h.api('POST /api/ir/patients/' + pid + '/outputs/blurb', { today: TODAY });
+    assert.match((await rows()).find(x => x.id === pid).blurb, /^IR note for Marian Whitlock \(MRN 48213377\)\./);
+    const events = await h.db.many(`select status, via from ir_plan_events where patient_id = $1 order by id`, [other.id]);
+    assert.deepEqual(events.map(e => e.status + '/' + e.via), ['pending/paste', 'deferred/status_button', 'pending/by_hand']);
+  });
+
   await t.test('redaction model pass down: nothing goes to Claude, and what is stored is sealed whole', async () => {
     h.model.redactFails = true;
     try {

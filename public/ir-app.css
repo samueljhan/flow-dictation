@@ -148,3 +148,13 @@
 .irw .h2 { font-size: 13px; font-weight: 600; color: #d0d0d0; margin: 14px 0 6px; }
 .irw .h2:first-child { margin-top: 0; }
 .irw .src-line { font-size: 12px; color: var(--dim); margin: 0 0 8px; }
+
+/* ---- List ---- */
+.irw td.stripe { width: 6px; padding: 0; }
+.irw td.stripe.s-ready { background: var(--ok); }
+.irw td.stripe.s-pending { background: var(--amber); }
+.irw td.stripe.s-deferred { background: var(--bad); }
+.irw td.stripe.s-signedoff { background: #8a8a8a; }
+.irw .blurb { color: #cfcfcf; line-height: 1.5; min-width: 320px; }
+.irw .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.irw .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }

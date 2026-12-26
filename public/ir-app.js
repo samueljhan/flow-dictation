@@ -702,3 +702,33 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
     });
     document.addEventListener('fd:page', e => { if (e.detail.page === 'settings') load(); });
 })();
+
+// ==================== List tab ====================
+// Every patient, sorted by status, with the brief summary that follows the
+// filed data and the plan. "Copy all summaries" is the sign-out list.
+(() => {
+    'use strict';
+    const IR = window.FDIr;
+    const { $, esc, STATUS, ORDER, sClass } = IR;
+    const host = $('irListView');
+    const sorted = () => [...IR.patients].sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status));
+    function render() {
+        const rows = sorted();
+        host.innerHTML = `<div class="actions"><div class="head">Workup list <span class="sub">summaries follow each patient's filed data and status</span></div><span class="sp"></span><button class="primary" data-act="copyall"${rows.length ? '' : ' disabled'}>Copy all summaries</button></div>
+<div class="legend"><span><i style="background:var(--ok)"></i>Ready</span><span><i style="background:var(--amber)"></i>Pending</span><span><i style="background:var(--bad)"></i>Deferred</span><span><i style="background:#8a8a8a"></i>Signed off</span></div>
+<div class="card scroll"><table><thead><tr><th></th><th>Patient</th><th>Status</th><th>Brief summary</th><th></th></tr></thead><tbody>${rows.length ? rows.map(p =>
+            `<tr><td class="stripe s-${sClass(p.status)}"></td><td class="num"><b>${esc(p.name)}</b><br><span style="color:var(--muted)">${esc(p.mrn || (p.deidentified ? 'de-identified' : '***'))}</span></td><td><span class="pill ${sClass(p.status)}">${STATUS[p.status]}</span>${p.complete ? '<br><span class="pill done" style="display:inline-block;margin-top:5px">✓ Done</span>' : ''}</td><td class="blurb">${esc(p.blurb)}</td><td><button class="ghost" data-open="${esc(p.id)}">Open</button></td></tr>`).join('')
+            : '<tr><td></td><td colspan="4" class="dim">No patients yet. File a paste on the Patients tab to start one.</td></tr>'}</tbody></table></div>`;
+    }
+    IR.views['ir-list'] = async () => { await IR.loadPatients(); render(); };
+    host.addEventListener('click', async e => {
+        const t = e.target.closest('button');
+        if (!t) return;
+        if (t.dataset.open) {
+            try { await IR.openPatient(t.dataset.open); showPage('ir-patients'); }
+            catch (err) { showToast(err.message, 4000); }
+        } else if (t.dataset.act === 'copyall') {
+            IR.copyText(sorted().map(p => p.blurb).join('\n\n'), 'Copied ' + IR.patients.length + (IR.patients.length === 1 ? ' summary' : ' summaries'));
+        }
+    });
+})();

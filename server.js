@@ -2568,6 +2568,46 @@ app.put('/api/preferences', async (req, res) => {
   }
 });
 
+// ---- UI state: which side (DR | IR) and which tab on each was open last ----
+// Rides on the user_preferences row, so it follows the login across devices.
+// A deep link (#dr-draft, #ir-patients) wins over it on load — client-side.
+const UI_TABS = {
+  dr: ['assist', 'draft', 'final', 'review'],
+  ir: ['ir-patients', 'ir-list', 'ir-case-log', 'ir-workbook']
+};
+function cleanUiState(input) {
+  const v = input && typeof input === 'object' ? input : {};
+  return {
+    mode: v.mode === 'ir' ? 'ir' : 'dr',
+    dr_tab: UI_TABS.dr.includes(v.dr_tab) ? v.dr_tab : UI_TABS.dr[0],
+    ir_tab: UI_TABS.ir.includes(v.ir_tab) ? v.ir_tab : UI_TABS.ir[0]
+  };
+}
+app.get('/api/ui-state', async (req, res) => {
+  if (!requireDb(res)) return;
+  try {
+    const row = await db.one(`select ui_state from user_preferences where user_id = $1`, [PREFS_USER]);
+    // null until something has been saved: the client then keeps its default
+    res.json({ ui_state: row && row.ui_state && Object.keys(row.ui_state).length ? cleanUiState(row.ui_state) : null });
+  } catch (error) {
+    console.error('UI state load error:', error.message);
+    res.status(500).json({ error: 'Failed to load the saved view', details: error.message });
+  }
+});
+app.put('/api/ui-state', async (req, res) => {
+  if (!requireDb(res)) return;
+  try {
+    const state = cleanUiState(req.body);
+    await db.query(
+      `insert into user_preferences (user_id, ui_state) values ($1, $2::jsonb)
+       on conflict (user_id) do update set ui_state = excluded.ui_state`, [PREFS_USER, JSON.stringify(state)]);
+    res.json({ ui_state: state });
+  } catch (error) {
+    console.error('UI state save error:', error.message);
+    res.status(500).json({ error: 'Failed to save the view', details: error.message });
+  }
+});
+
 // ============ IR: interventional radiology notes ============
 // One note engine (ir.js) over template RECORDS (ir_templates, edited in
 // Settings). Source text here is identified patient information, so:
@@ -5127,6 +5167,8 @@ async function ensurePreferencesSchema() {
         content text not null default '',
         updated_at timestamptz not null default now()
       )`);
+    // Last side/tab (DR | IR switch). Not updated_at-bearing: that stamp is the preferences text's.
+    await db.query(`alter table user_preferences add column if not exists ui_state jsonb not null default '{}'::jsonb`);
     await db.query(
       `insert into user_preferences (user_id, content) values ($1, $2) on conflict (user_id) do nothing`,
       [PREFS_USER, DEFAULT_PREFERENCES]);

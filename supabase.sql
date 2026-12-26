@@ -429,6 +429,9 @@ create table if not exists user_preferences (
   updated_at timestamptz not null default now()
 );
 alter table user_preferences enable row level security;
+-- DR | IR switch (2026-12): the side and the tab on each side that were open
+-- last, {mode, dr_tab, ir_tab}. Follows the login; a deep link wins on load.
+alter table user_preferences add column if not exists ui_state jsonb not null default '{}'::jsonb;
 insert into user_preferences (user_id, content) values ('default',
 '- When editing or reviewing report text, show changes in the context of the full passage, not isolated snippets.
 - Never number impression items (PowerScribe paste drops numbering).

@@ -56,6 +56,14 @@
             display: flex; align-items: center; padding: 16px 0; white-space: nowrap;
             cursor: pointer;
         }
+        /* DR | IR: swaps the whole tab set (two workspaces, one login) */
+        .mode-switch { display: flex; align-self: center; flex-shrink: 0; border: 1px solid #404040; border-radius: 8px; overflow: hidden; }
+        .mode-switch button { background: none; border: none; padding: 6px 14px; font-size: 12.5px; font-weight: 700; letter-spacing: 0.04em; color: #909090; cursor: pointer; font-family: inherit; }
+        .mode-switch button:hover { color: #d0d0d0; }
+        .mode-switch button.on { background: #e0e0e0; color: #1a1a1a; }
+        @media (max-width: 768px) { .header { gap: 10px; } .mode-switch button { padding: 5px 9px; } }
+        .settings-group { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #909090; margin: 10px 2px -6px; }
+        .settings-group:first-child { margin-top: 0; }
         .tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; margin-left: auto; }
         .tabs::-webkit-scrollbar { display: none; }
         .tab {
@@ -319,6 +327,8 @@
         .ir-none { font-size: 13px; color: #808080; }
         .ir-revise { display: flex; gap: 8px; }
         .ir-revise input { flex: 1; min-width: 0; font-size: 13px; }
+        .ir-wide { flex: 1; overflow-y: auto; padding: 18px 22px 28px; }
+        .ir-wide-inner { max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
         .ir-tpl-form { display: flex; flex-direction: column; gap: 10px; }
         .ir-tpl-form label { font-size: 12px; color: #909090; display: flex; flex-direction: column; gap: 5px; }
         .ir-tpl-form textarea { width: 100%; box-sizing: border-box; resize: vertical; font-size: 12.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.5; }
@@ -1019,13 +1029,16 @@
 <body>
     <div class="container">
         <div class="header">
-            <h1 id="homeLink" role="link" tabindex="0" title="Go to Assist">Flow Dictation</h1>
-            <nav class="tabs">
+            <h1 id="homeLink" role="link" tabindex="0" title="Home">Flow Dictation</h1>
+            <div class="mode-switch" id="modeSwitch" role="group" aria-label="Specialty">
+                <button type="button" data-mode="dr" class="on" aria-pressed="true" title="Diagnostic radiology">DR</button>
+                <button type="button" data-mode="ir" aria-pressed="false" title="Interventional radiology">IR</button>
+            </div>
+            <nav class="tabs" id="tabStrip" aria-label="Views">
                 <button class="tab active" data-page="assist">Assist</button>
                 <button class="tab" data-page="draft">Draft</button>
                 <button class="tab" data-page="final">Final</button>
                 <button class="tab" data-page="review">Review</button>
-                <button class="tab" data-page="ir">IR</button>
             </nav>
             <div class="header-menu" id="headerMenu">
                 <button class="header-menu-btn" id="menuToggle" aria-label="Menu" aria-expanded="false">
@@ -1353,7 +1366,7 @@
              lives in this page's memory only: nothing is written to the server,
              to localStorage/sessionStorage, or restored by the browser (fields are
              autocomplete=off and wiped on pageshow). Leaving the tab clears it. -->
-        <section id="page-ir" class="page">
+        <section id="page-ir-patients" class="page">
             <div class="ir-page">
                 <div class="ir-inner">
                     <div class="ir-col">
@@ -1362,7 +1375,7 @@
                             <select id="irVariant" aria-label="Procedure" hidden></select>
                             <button class="ghost danger" id="irClearBtn" title="Wipe every source, the instruction and the output">Clear all</button>
                         </div>
-                        <div class="ir-head">Source materials <span class="ir-sub">Session only — nothing here is saved. Empty slots are ignored.</span></div>
+                        <div class="ir-head">Source materials <span class="ir-sub">Empty slots are ignored.</span></div>
                         <div id="irSlots" class="ir-col"></div>
                         <div class="ir-head">Instruction <span class="ir-sub">optional</span></div>
                         <textarea id="irInstruction" class="ir-instruction" rows="1" autocomplete="off" spellcheck="true" placeholder="e.g. holding off given septic shock · attending Dr. …"></textarea>
@@ -1395,6 +1408,10 @@
                 </div>
             </div>
         </section>
+
+        <section id="page-ir-list" class="page"><div class="ir-wide"><div class="ir-wide-inner" id="irListView"></div></div></section>
+        <section id="page-ir-case-log" class="page"><div class="ir-wide"><div class="ir-wide-inner" id="irCaseView"></div></div></section>
+        <section id="page-ir-workbook" class="page"><div class="ir-wide"><div class="ir-wide-inner" id="irBookView"></div></div></section>
 
         <!-- ================= PAGE 5: PROFILE (header menu) ================= -->
         <section id="page-profile" class="page">
@@ -1445,6 +1462,7 @@
                             <span class="hint" style="margin:0">Features and models are still changing; expect rough edges.</span>
                         </div>
                     </div>
+                    <div class="settings-group">DR</div>
                     <div class="account-card">
                         <h3>Assist preferences</h3>
                         <p class="hint">Standing instructions applied to every Assist response. Keep them general — no patient details; anything that looks like an identifier is refused.</p>
@@ -1454,6 +1472,7 @@
                             <span class="status" id="prefsStatus"></span>
                         </div>
                     </div>
+                    <div class="settings-group">IR</div>
                     <div class="account-card">
                         <h3>IR note templates</h3>
                         <p class="hint">One record per IR document type: section order, fixed stock phrases, and style rules. Text in &lt;angle brackets&gt; tells the model what goes there; everything else is reproduced as written. Changes apply to the next note. No patient details — anything that looks like an identifier is refused.</p>
@@ -1470,6 +1489,7 @@
                             </div>
                         </div>
                     </div>
+                    <div class="settings-group">Models and usage</div>
                     <div class="account-card">
                         <h3>Models by task</h3>
                         <p class="hint">View only — models are set by server configuration.</p>
@@ -1671,11 +1691,56 @@
 
         // ==================== Tabs ====================
 
-        function showPage(page) {
-            // Leaving IR wipes its patient text (after a confirm when there is any)
-            if (page !== 'ir' && document.getElementById('page-ir').classList.contains('active') && !irLeave()) return;
-            document.querySelectorAll('.tab[data-page]').forEach(t =>
-                t.classList.toggle('active', t.dataset.page === page));
+        // Two workspaces behind one switch. A page name is also its tab key;
+        // the IR ones double as their deep-link hash (#ir-patients), the DR
+        // ones take a dr- prefix (#dr-draft). Profile and Settings belong to
+        // neither set and leave the strip as it was.
+        const DR_TABS = [['assist', 'Assist'], ['draft', 'Draft'], ['final', 'Final'], ['review', 'Review']];
+        const IR_TABS = [['ir-patients', 'Patients'], ['ir-list', 'List'], ['ir-case-log', 'Case log'], ['ir-workbook', 'Workbook']];
+        const TAB_SETS = { dr: DR_TABS, ir: IR_TABS };
+        const modeOfPage = page => (IR_TABS.some(t => t[0] === page) ? 'ir' : DR_TABS.some(t => t[0] === page) ? 'dr' : null);
+        let uiMode = 'dr';                                   // 'dr' | 'ir'
+        const lastTab = { dr: 'assist', ir: 'ir-patients' }; // last tab used on each side
+        let currentPage = 'assist';
+
+        function renderTabStrip(page) {
+            document.getElementById('tabStrip').innerHTML = TAB_SETS[uiMode].map(([key, label]) =>
+                '<button class="tab' + (key === page ? ' active' : '') + '" data-page="' + key + '">' + label + '</button>').join('');
+            document.querySelectorAll('#modeSwitch button').forEach(b => {
+                b.classList.toggle('on', b.dataset.mode === uiMode);
+                b.setAttribute('aria-pressed', b.dataset.mode === uiMode);
+            });
+        }
+
+        // Last side and last tab on each side follow the login (user_preferences.ui_state)
+        let uiStateTimer = null;
+        function saveUiState() {
+            clearTimeout(uiStateTimer);
+            uiStateTimer = setTimeout(() => {
+                api('/api/ui-state', { method: 'PUT', body: { mode: uiMode, dr_tab: lastTab.dr, ir_tab: lastTab.ir } })
+                    .catch(e => console.error('UI state save failed:', e));
+            }, 400);
+        }
+        const hashOfPage = page => (modeOfPage(page) === 'dr' ? 'dr-' + page : modeOfPage(page) === 'ir' ? page : '');
+        function pageOfHash(hash) {
+            const h = String(hash || '').replace(/^#/, '');
+            if (h === 'dr') return lastTab.dr;
+            if (h === 'ir') return lastTab.ir;
+            if (h.startsWith('dr-') && modeOfPage(h.slice(3)) === 'dr') return h.slice(3);
+            return modeOfPage(h) === 'ir' ? h : null;
+        }
+
+        function showPage(page, opts = {}) {
+            const mode = modeOfPage(page);
+            if (mode) {
+                uiMode = mode;
+                lastTab[mode] = page;
+                const hash = '#' + hashOfPage(page);
+                if (location.hash !== hash) history.replaceState(null, '', hash);
+                if (!opts.restoring) saveUiState();
+            }
+            currentPage = page;
+            renderTabStrip(page);
             // Five tabs overflow a phone's header strip — keep the chosen one in view
             const activeTab = document.querySelector('.tab.active[data-page]');
             if (activeTab) activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -1689,13 +1754,38 @@
             if (page === 'review') initReviewPage();
             if (page === 'profile') initProfilePage();
             if (page === 'settings') initSettingsPage();
-            if (page === 'ir') initIrPage();
+            if (page === 'ir-patients') initIrPage();
+            document.dispatchEvent(new CustomEvent('fd:page', { detail: { page, mode: uiMode } }));
         }
-        document.querySelectorAll('.tab[data-page]').forEach(tab => {
-            tab.addEventListener('click', () => showPage(tab.dataset.page));
+        document.getElementById('tabStrip').addEventListener('click', e => {
+            const tab = e.target.closest('.tab[data-page]');
+            if (tab) showPage(tab.dataset.page);
         });
-        // The logo is the way home: clicking "Flow Dictation" opens Assist
-        document.getElementById('homeLink').addEventListener('click', () => showPage('assist'));
+        document.getElementById('modeSwitch').addEventListener('click', e => {
+            const b = e.target.closest('button[data-mode]');
+            if (b && (b.dataset.mode !== uiMode || !modeOfPage(currentPage))) showPage(lastTab[b.dataset.mode]);
+        });
+        // The logo is the way home: the first tab of the side you are on
+        document.getElementById('homeLink').addEventListener('click', () => showPage(TAB_SETS[uiMode][0][0]));
+        window.addEventListener('hashchange', () => {
+            const page = pageOfHash(location.hash);
+            if (page && page !== currentPage) showPage(page);
+        });
+        // Opening the app: a deep link wins; otherwise the saved side and tab.
+        // Runs once everything below has been defined.
+        async function restoreUiState() {
+            let saved = null;
+            try { saved = (await api('/api/ui-state')).ui_state; } catch (e) { console.error('UI state load failed:', e); }
+            if (saved) {
+                if (modeOfPage(saved.dr_tab) === 'dr') lastTab.dr = saved.dr_tab;
+                if (modeOfPage(saved.ir_tab) === 'ir') lastTab.ir = saved.ir_tab;
+            }
+            const linked = pageOfHash(location.hash);
+            const page = linked || (saved && saved.mode === 'ir' ? lastTab.ir : lastTab.dr);
+            if (linked) showPage(page);                       // a link is a choice: remember it
+            else if (page !== currentPage) showPage(page, { restoring: true });
+        }
+        window.addEventListener('DOMContentLoaded', restoreUiState);
 
         // ==================== Header menu ====================
 
@@ -1854,10 +1944,8 @@
         });
 
         // ==================== IR ====================
-        // Patient text on this page exists ONLY in these DOM fields. It is
-        // never put in localStorage/sessionStorage, never sent anywhere but
-        // POST /api/ir/generate|revise (which store nothing), and is wiped on
-        // Clear all, on leaving the tab, and on every page (re)load.
+        // The slot-based generator. Section D replaces it with the patient
+        // workspace; until then it sits under IR › Patients.
         let irTemplates = null, irSlotDefs = [];
         let irSeq = 0;              // bumps on every wipe, so a late response is dropped
         let irBusy = false;
@@ -1963,18 +2051,10 @@
             irEl('irGenerateBtn').disabled = false; irEl('irReviseBtn').disabled = false;
             irSetStatus('');
         }
-        // Called by showPage before switching away. false = stay on IR.
-        function irLeave() {
-            if (irHasContent() && !confirm('Leave IR? The pasted sources and the note will be cleared — nothing on this tab is saved.')) return false;
-            irClearAll();
-            return true;
-        }
         irEl('irClearBtn').addEventListener('click', () => {
             if (irHasContent() && !confirm('Clear every source, the instruction and the note?')) return;
             irClearAll();
         });
-        // Reload, or return from the back/forward cache: start empty
-        window.addEventListener('pageshow', () => irClearAll());
 
         function irList(host, part, items, noneText, cls) {
             part.classList.toggle(cls, items.length > 0);
@@ -2033,7 +2113,6 @@
             const instruction = irEl('irReviseText').value.trim();
             if (!irOut || !irEl('irNote').value.trim()) return;
             if (!instruction) return irSetStatus('Say what to change.', true);
-            // The note travels from this page — the server holds no copy of it
             irCall('/api/ir/revise', { doc_type: irOut.doc_type, variant: irOut.variant, note: irEl('irNote').value, instruction }, true);
         }
         irEl('irReviseBtn').addEventListener('click', irRevise);
@@ -5056,9 +5135,13 @@
 
         // Open a search result in the Final page's detail view (diff + grade + note)
         async function openReportFromReview(r) {
-            document.querySelectorAll('.tab[data-page]').forEach(t => t.classList.toggle('active', t.dataset.page === 'final'));
+            uiMode = 'dr'; lastTab.dr = 'final'; currentPage = 'final';
+            renderTabStrip('final');
+            history.replaceState(null, '', '#dr-final');
+            saveUiState();
             document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
             document.getElementById('page-final').classList.add('active');
+            document.dispatchEvent(new CustomEvent('fd:page', { detail: { page: 'final', mode: 'dr' } }));
             await initFinalPage();
             if (r.shift_id && finalShifts.some(s => s.id === r.shift_id) && shiftSelect.value !== r.shift_id) {
                 shiftSelect.value = r.shift_id;

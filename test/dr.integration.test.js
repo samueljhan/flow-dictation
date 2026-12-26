@@ -30,6 +30,19 @@ test('DR integration', { skip: harness.skip }, async t => {
     assert.equal(h.calls.redact.length, m.r);
   });
 
+  await t.test('DR/IR switch: side and last tab on each side persist; junk is normalised', async () => {
+    assert.equal((await h.api('GET /api/ui-state')).body.ui_state, null);
+    const put = await h.api('PUT /api/ui-state', { mode: 'ir', dr_tab: 'final', ir_tab: 'ir-case-log' });
+    assert.deepEqual(put.body.ui_state, { mode: 'ir', dr_tab: 'final', ir_tab: 'ir-case-log' });
+    assert.deepEqual((await h.api('GET /api/ui-state')).body.ui_state, { mode: 'ir', dr_tab: 'final', ir_tab: 'ir-case-log' });
+    // An IR tab can't be stored as the DR tab, and the preferences text is untouched
+    const before = (await h.api('GET /api/preferences')).body.content;
+    const bad = await h.api('PUT /api/ui-state', { mode: 'x', dr_tab: 'ir-list', ir_tab: 'settings' });
+    assert.deepEqual(bad.body.ui_state, { mode: 'dr', dr_tab: 'assist', ir_tab: 'ir-patients' });
+    assert.equal((await h.api('GET /api/preferences')).body.content, before);
+    assert.ok(before.length > 0);
+  });
+
   await t.test('scheduled scrub still refuses an unauthenticated caller', async () => {
     const r = await h.api('POST /api/chats/scrub-inactive', undefined, { auth: false });
     assert.equal(r.status, 401);

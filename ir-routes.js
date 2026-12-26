@@ -137,6 +137,13 @@ module.exports = function mountIrWorkspace(app, deps) {
   }
   const savePatientMap = (client, id, map) =>
     client.query(`update ir_patients set map_ct = $2, map_iv = $3, map_tag = $4 where id = $1`, [id, ...S.sealMap(map)]);
+  // The date of the shift this patient was last carried over from ('YYYY-MM-DD'), or ''
+  async function carriedFrom(patientId) {
+    const r = await db.one(
+      `select to_char(s.shift_date, 'YYYY-MM-DD') as shift_date from ir_plan_events e join ir_shifts s on s.id = e.from_shift_id
+        where e.patient_id = $1 and e.via = 'carry_over' order by e.id desc limit 1`, [patientId]);
+    return r ? r.shift_date : '';
+  }
   // One row of plan history. The procedure day is kept as an offset from the
   // consult date (no calendar date), the time it changed encrypted, the month in the clear.
   function planEvent(client, patientId, status, procedureKey, dateToken, map, consulted, via, today) {
@@ -214,13 +221,39 @@ module.exports = function mountIrWorkspace(app, deps) {
         notes: notes.map(n => ({ id: n.id, text: S.restore(n.text_redacted, S.openMap(n)) }))
       },
       drafts: draftView,
+      carried_from: await carriedFrom(o.row.id),
       consulted: (o.ident && o.ident.consulted) || '', consult_month: o.row.consult_month, opened: Number(o.row.opened_seq)
     };
   }
 
-  // Rail, List and the chat's dropdown: one light row per patient
-  async function patientRows() {
-    const [rows, procedures, { ref }, blurbs, reads] = await Promise.all([
+  // ============ Shifts ============
+  // A shift is one working day's list. The current shift is the one started
+  // (or re-opened) most recently. Its date is operational, so it is plaintext.
+  const SHIFT_COLS = `id, to_char(shift_date, 'YYYY-MM-DD') as shift_date, carried_from_shift_id, note`;
+  const shiftOut = s => (s ? { id: Number(s.id), shift_date: s.shift_date, carried_from_shift_id: s.carried_from_shift_id === null ? null : Number(s.carried_from_shift_id), note: s.note } : null);
+  const currentShift = () => db.one(`select ${SHIFT_COLS} from ir_shifts order by started_at desc, id desc limit 1`);
+  const sameShift = (a, b) => a !== null && b !== null && String(a) === String(b);
+  const SHIFT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  function shiftDate(value) {
+    const key = String(value || '');
+    if (!SHIFT_DATE_RE.test(key) || new Date(key + 'T00:00:00Z').toISOString().slice(0, 10) !== key) throw bad('Pick a date for the shift.');
+    return key;
+  }
+  const dayGap = (from, to) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
+  // Where a shift on `date` would carry patients over from: the latest shift
+  // before that date — and only when it is exactly the day before.
+  async function carrySource(date) {
+    const prev = await db.one(`select ${SHIFT_COLS} from ir_shifts where shift_date < $1::date order by shift_date desc limit 1`, [date]);
+    if (!prev) return { previous: null, carry: false };
+    const gap = dayGap(prev.shift_date, date);
+    return { previous: { ...shiftOut(prev), gap_days: gap }, carry: gap === 1 };
+  }
+
+  // Rail, List and the chat's dropdown: one light row per patient. With a
+  // shift running these are that shift's patients; `all` lifts the filter.
+  async function patientRows({ all = false } = {}) {
+    const shift = await currentShift();
+    const [every, procedures, { ref }, blurbs, reads] = await Promise.all([
       db.many(`select * from ir_patients order by length(record_no), record_no`),
       loadProcedures(), loadReference(),
       db.many(`select patient_id, text_redacted, map_ct, map_iv, map_tag from ir_note_drafts where doc_key = 'blurb' and (not stale or edited)`),
@@ -228,6 +261,8 @@ module.exports = function mountIrWorkspace(app, deps) {
     ]);
     const blurbOf = Object.fromEntries(blurbs.map(b => [b.patient_id, b]));
     const readSet = new Set(reads.map(r => r.patient_id + '|' + r.suggestion_hash));
+    const onShift = row => !shift || sameShift(row.shift_id, shift.id);
+    const rows = all ? every : every.filter(onShift);
     return rows.map(row => {
       const o = opened(row);
       const proc = procOf(procedures, row.procedure_key);
@@ -236,7 +271,7 @@ module.exports = function mountIrWorkspace(app, deps) {
       return {
         id: row.id, record_no: row.record_no, deidentified: row.scrubbed,
         name: displayName(o), mrn: (o.ident && o.ident.mrn) || '',
-        status: row.status, outpatient: row.outpatient, complete: row.complete,
+        status: row.status, outpatient: row.outpatient, complete: row.complete, on_shift: onShift(row),
         procedure: proc.short_name, loc: S.restore(o.facts.loc, o.map) || '',
         flags: open.filter(x => x.kind === 'red_flag').length, needed: open.filter(x => x.kind === 'need').length,
         blurb: b ? S.restore(b.text_redacted, S.openMap(b)) : ruleBlurb(o, proc, ref),
@@ -253,10 +288,74 @@ module.exports = function mountIrWorkspace(app, deps) {
     });
   }));
   router.get('/patients', route('patient list', async (req, res) => {
-    res.json({ patients: await patientRows() });
+    // ?all=1 is the "All patients" toggle: every patient, each marked on_shift
+    res.json({ patients: await patientRows({ all: req.query.all === '1' }), shift: shiftOut(await currentShift()) });
   }));
   router.get('/patients/:id', route('patient load', async (req, res) => {
     res.json({ patient: await patientDetail(req.params.id, { touch: req.query.open === '1' }) });
+  }));
+
+  // ============ Shift routes ============
+  // What the Shift panel needs for a date: the current shift, whether a shift
+  // on that date exists already, and whether the day before has one to carry from.
+  router.get('/shifts/current', route('shift', async (req, res) => {
+    const shift = shiftOut(await currentShift());
+    if (!req.query.date) return res.json({ shift });
+    const date = shiftDate(req.query.date);
+    const existing = await db.one(`select ${SHIFT_COLS} from ir_shifts where shift_date = $1::date`, [date]);
+    res.json({ shift, date, existing: shiftOut(existing), ...(await carrySource(date)) });
+  }));
+  // A shift's patients for the carry-over list, grouped by status in display
+  // order. Ready, pending and indeterminate come ticked; deferred and signed
+  // off are listed unticked.
+  router.get('/shifts/:id/candidates', route('shift candidates', async (req, res) => {
+    if (!/^\d{1,12}$/.test(req.params.id)) throw notFound('Shift not found');
+    const shift = await db.one(`select ${SHIFT_COLS} from ir_shifts where id = $1`, [req.params.id]);
+    if (!shift) throw notFound('Shift not found');
+    const [rows, procedures] = await Promise.all([
+      db.many(`select * from ir_patients where shift_id = $1 order by length(record_no), record_no`, [shift.id]), loadProcedures()]);
+    const groups = S.STATUSES.map(status => ({
+      status, label: S.STATUS_LABEL[status], checked: S.CARRY_DEFAULT.includes(status),
+      patients: rows.filter(r => r.status === status).map(r => ({
+        id: r.id, record_no: r.record_no, name: displayName(opened(r)), status: r.status, complete: r.complete,
+        procedure: procOf(procedures, r.procedure_key).short_name, checked: S.CARRY_DEFAULT.includes(r.status)
+      }))
+    })).filter(g => g.patients.length);
+    res.json({ shift: shiftOut(shift), groups, total: rows.length });
+  }));
+  // Start (or re-open) the shift for a date and make it the current one.
+  // carry_patient_ids move from the day-before shift to this one; everyone
+  // else stays on the shift they were on. Nothing is deleted.
+  router.post('/shifts', route('shift start', async (req, res) => {
+    const b = req.body || {};
+    const date = shiftDate(b.shift_date);
+    const ids = [...new Set((Array.isArray(b.carry_patient_ids) ? b.carry_patient_ids : []).map(String))];
+    if (ids.some(id => !UUID_RE.test(id))) throw bad('Unknown patient in the carry-over list.');
+    const { previous, carry } = await carrySource(date);
+    if (ids.length && !carry) throw bad('Carry-over is only offered from the shift of the day before.');
+    const out = await db.tx(async client => {
+      const shift = (await client.query(
+        `insert into ir_shifts (shift_date, carried_from_shift_id, note, started_at) values ($1::date, $2, $3, clock_timestamp())
+         on conflict (shift_date) do update set started_at = clock_timestamp(),
+           carried_from_shift_id = coalesce(excluded.carried_from_shift_id, ir_shifts.carried_from_shift_id)
+         returning ${SHIFT_COLS}`, [date, ids.length ? previous.id : null, clean(b.note, 500)])).rows[0];
+      let moved = [];
+      if (ids.length) {
+        // Only patients still on the previous shift move; an id from anywhere else is ignored
+        moved = (await client.query(
+          `update ir_patients set shift_id = $1, overview_stale = true where id = any($2::uuid[]) and shift_id = $3
+           returning id, status, procedure_key, scrubbed`, [shift.id, ids, previous.id])).rows;
+        for (const m of moved) {
+          await client.query(
+            `insert into ir_plan_events (patient_id, status, procedure_key, day_offset, via, from_shift_id, month, at_ct, at_iv, at_tag)
+             values ($1, $2, $3, null, 'carry_over', $4, $5, $6, $7, $8)`,
+            [m.id, m.status, m.procedure_key, previous.id, S.monthOf(date), ...(m.scrubbed ? [null, null, null] : S.sealAt(S.nowIso()))]);
+        }
+      }
+      return { shift, moved: moved.length };
+    });
+    console.log(`[ir] shift started: carried=${out.moved} offered=${ids.length} carry_available=${carry}`);
+    res.json({ shift: shiftOut(out.shift), carried: out.moved, patients: await patientRows() });
   }));
 
   // ============ Procedures ============
@@ -394,8 +493,9 @@ module.exports = function mountIrWorkspace(app, deps) {
 
     // 4. Plan
     const row = target ? target.row : null;
+    const shift = await currentShift();
     const plan = {
-      status: row ? row.status : 'pending', outpatient: row ? row.outpatient : false,
+      status: row ? row.status : 'indeterminate', outpatient: row ? row.outpatient : false,
       procedure_key: row ? row.procedure_key : null, sedation: row ? row.sedation : 'Moderate',
       attending: row ? row.attending : '', consented: row ? row.consented : false
     };
@@ -404,6 +504,9 @@ module.exports = function mountIrWorkspace(app, deps) {
     const changes = [];
     const say = (label, value) => changes.push(value ? `${label}: ${value}` : label);
     if (isNew) say('New patient started');
+    // Filing puts the patient on the shift that is running
+    const joinShift = shift && (!row || !sameShift(row.shift_id, shift.id));
+    if (joinShift && row) say('Added to the current shift');
     let procChanged = false;
     const before = JSON.stringify([plan.status, plan.procedure_key, facts.plan.date]);
     if (ex.plan.procedure) {
@@ -477,6 +580,7 @@ module.exports = function mountIrWorkspace(app, deps) {
            values ('IR-' || lpad(nextval('ir_record_seq')::text, 4, '0'), $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
            returning id`, [...cols, S.KEY_VERSION, S.monthOf(ident.consulted)])).rows[0].id;
       }
+      if (joinShift) await client.query(`update ir_patients set shift_id = $2 where id = $1`, [pid, shift.id]);
       await client.query(
         `insert into ir_inputs (patient_id, slot, text_redacted, map_ct, map_iv, map_tag, id_counts, chars, month)
          values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
@@ -609,7 +713,13 @@ module.exports = function mountIrWorkspace(app, deps) {
     const [procedures, { ref }] = await Promise.all([loadProcedures(), loadReference()]);
     const proc = procOf(procedures, o.row.procedure_key);
     const state = scrub.newRedaction(o.map || {});
-    const block = S.patientBlock(planOf(o.row, o.facts), proc, ref, nameTokens(state, o.ident));
+    let block = S.patientBlock(planOf(o.row, o.facts), proc, ref, nameTokens(state, o.ident));
+    // A patient carried over from an earlier shift: said as a day offset, never a calendar date
+    const from = await carriedFrom(o.row.id);
+    if (from) {
+      const today = S.todayKey(req.body && req.body.today), n = dayGap(today, from);
+      block += `\nShift: carried over from the previous shift (${S.offsetLabel(n, today)}); IR has been following since before today.`;
+    }
     const feedback = S.feedbackText(await recentFeedback(state));
     const red = await irRedact({ block, feedback }, state);
     const out = await irModelCall({
@@ -835,7 +945,9 @@ module.exports = function mountIrWorkspace(app, deps) {
       db.many(`select role, content_redacted, map_ct, map_iv, map_tag from ir_chat_messages where patient_id = $1 order by id desc limit $2`, [o.row.id, CHAT_HISTORY]),
       db.many(`select patient_id, text_redacted, map_ct, map_iv, map_tag from ir_note_drafts where doc_key = 'blurb' and (not stale or edited)`)
     ]);
-    const others = all.map(opened);
+    // The list and schedule the chat sees are the current shift's, plus the open patient
+    const shift = await currentShift();
+    const others = all.filter(r => !shift || sameShift(r.shift_id, shift.id) || r.id === o.row.id).map(opened);
     const tokenName = x => (x.ident ? nameTokens(state, x.ident).last_first || x.row.record_no : x.row.record_no);
     // A date leaves as an offset from today; a date that cannot be read stays a token
     const when = (x) => {
@@ -860,7 +972,7 @@ module.exports = function mountIrWorkspace(app, deps) {
       return `[${S.STATUS_LABEL[x.row.status]}${x.row.complete ? ', done' : ''}] ${brief}`;
     });
     const byId = Object.fromEntries(others.map(x => [x.row.id, x]));
-    const recentText = recent.map(r => `--- filed to ${tokenName(byId[r.patient_id])} under ${S.SLOT_LABEL[r.slot] || r.slot}:\n${S.rebase(r.text_redacted, S.openMap(r), state).slice(0, 6000)}`);
+    const recentText = recent.filter(r => byId[r.patient_id]).map(r => `--- filed to ${tokenName(byId[r.patient_id])} under ${S.SLOT_LABEL[r.slot] || r.slot}:\n${S.rebase(r.text_redacted, S.openMap(r), state).slice(0, 6000)}`);
     const proc = procOf(procedures, o.row.procedure_key);
     const openBlock = S.patientBlock(planOf(o.row, o.facts), proc, ref, nameTokens(state, o.ident));
     const past = history.reverse().map(m => ({ role: m.role, text: S.rebase(m.content_redacted, S.openMap(m), state) }));
@@ -976,6 +1088,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     const [patients, procedures, { ref, sources }, raw, plans, notes, feedback, templates, versions, counts] = await Promise.all([
       db.many(`select p.id, p.record_no, p.status, p.outpatient, p.procedure_key, p.complete, p.scrubbed_in, p.scrubbed, p.consult_month, p.overview,
                       p.ident_ct, p.ident_iv, p.ident_tag, p.facts->>'service' as service,
+                      (select to_char(s.shift_date, 'YYYY-MM-DD') from ir_shifts s where s.id = p.shift_id) as shift_date,
                       (select count(*)::int from ir_inputs i where i.patient_id = p.id) as sources
                  from ir_patients p order by length(p.record_no), p.record_no`),
       loadProcedures(), loadReference(),
@@ -1004,7 +1117,7 @@ module.exports = function mountIrWorkspace(app, deps) {
       patients: patients.map(p => {
         const proc = procOf(procedures, p.procedure_key);
         const ident = p.scrubbed ? null : S.decryptJson(p.ident_ct, p.ident_iv, p.ident_tag);
-        return { id: p.id, record_no: p.record_no, consulted: ident && ident.consulted ? S.usDate(ident.consulted) : '', consult_month: p.consult_month,
+        return { id: p.id, record_no: p.record_no, consulted: ident && ident.consulted ? S.usDate(ident.consulted) : '', consult_month: p.consult_month, shift_date: p.shift_date || '',
           service: /\[/.test(p.service || '') ? '' : (p.service || ''),
           procedure: proc.short_name, bleeding_risk: proc.bleeding_risk || '', status: p.status, complete: p.complete, scrubbed_in: p.scrubbed_in,
           sources: p.sources, open_items: (p.overview || []).filter(b => b.kind !== 'pending').length, deidentified: p.scrubbed };

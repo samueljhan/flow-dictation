@@ -222,8 +222,12 @@ function dateKeyLines(map, today) {
 
 // ============ Plan, statuses, procedures ============
 
-const STATUSES = ['ready', 'pending', 'deferred', 'signed_off'];
-const STATUS_LABEL = { ready: 'Ready', pending: 'Pending', deferred: 'Deferred', signed_off: 'Signed off' };
+// In display order: green, yellow, white, red, gray. 'indeterminate' is where
+// a newly filed patient starts: not sure yet what IR is doing.
+const STATUSES = ['ready', 'pending', 'indeterminate', 'deferred', 'signed_off'];
+const STATUS_LABEL = { ready: 'Ready', pending: 'Pending', indeterminate: 'Indeterminate', deferred: 'Deferred', signed_off: 'Signed off' };
+// Carried to the next shift unless unticked; deferred and signed off are offered unticked
+const CARRY_DEFAULT = ['ready', 'pending', 'indeterminate'];
 const SEDATIONS = ['Local only', 'Minimal', 'Moderate', 'Anesthesia'];
 const ROLES = ['Primary operator', 'First assistant', 'Observer'];
 // The six outputs, in tab order: [template key, tab label]
@@ -315,6 +319,10 @@ function planLines(p, proc, ref) {
     L.push(p.consented ? `Consent obtained from ${consentWho(f)}.` : `Consent to be obtained from ${consentWho(f)}.`);
     if (extra) L.push(dot(extra));
     L.push('Will continue to follow.');
+  } else if (p.status === 'indeterminate') {
+    L.push(proc.key || proc.custom ? `IR plan not yet determined; ${nm} is under consideration.` : 'IR plan not yet determined.');
+    if (extra) L.push(dot(extra));
+    L.push('Will continue to follow.');
   } else if (p.status === 'deferred') {
     L.push(`No ${nm} at this time${extra ? ', ' + extra.replace(/[.]$/, '') : ''}.`);
     L.push(`Please re-contact IR for ${(proc.brief_op || {}).recontact_for || 'any change in clinical status'}.`);
@@ -347,6 +355,7 @@ function planShort(p, proc, ref) {
     const who = f.capacity === 'yes' ? 'patient' : (f.contact.name ? `${f.contact.rel} ${f.contact.name} ${f.contact.phone}`.trim() : '***');
     return bits.join(', ') + '. ' + (p.consented ? `Consented (${f.capacity === 'yes' ? 'patient' : v(f.contact.name)}).` : `Needs consent (${who}).`);
   }
+  if (s === 'indeterminate') return `plan not decided yet${set ? ` (${name} under consideration)` : ''}${c ? ', ' + c : ''}.`;
   if (s === 'deferred') return `no ${name} for now${c ? ', ' + c : ''}. Re-contact for ${(proc.brief_op || {}).recontact_for || 'any change in clinical status'}.`;
   if (p.outpatient) return `${name} as outpatient, appointment before discharge.${c ? ' ' + c + '.' : ''} IR signed off.`;
   return `no IR intervention.${c ? ' ' + c + '.' : ''} IR signed off.`;
@@ -486,7 +495,7 @@ Do three things and return ONE JSON object and nothing else — no markdown, no 
    fields.flags: anything the text states that could stop or change the procedure (one short sentence each). fields.conflicts: facts that contradict each other WITHIN this text.
 
 3. "plan": a change to the IR plan, ONLY when this text states one — a plan typed by the resident ("G tube Tuesday with Dr. …, moderate sedation, consent obtained"), or the request line of a new consult naming the procedure. Otherwise leave every plan field "".
-   plan.status: ready (a procedure with a date), pending (a procedure, no date yet), deferred (holding off for now), signed_off (IR is signing off, or the procedure will be outpatient).
+   plan.status: ready (a procedure with a date), pending (a procedure, no date yet), indeterminate (the text says it is not yet decided what IR will do), deferred (holding off for now), signed_off (IR is signing off, or the procedure will be outpatient).
    plan.outpatient: "true" when the procedure is to be arranged as an outpatient, else "".
    plan.procedure: the KEY of the matching PROCEDURE LIBRARY entry; if nothing in the library matches, the procedure name as written.
    plan.date: the date as it appears — a date token, or the words used ("Tuesday", "tomorrow").
@@ -606,7 +615,7 @@ Each bullet is one short complete sentence. Kinds:
 - need: information or a decision that is missing (no INR on file for a high-risk procedure, no attending, no date for a Ready patient, an exam that is not the resident's own, a custom procedure with no reference entry).
 - pending: a step that is planned but not done yet (hold a blood thinner, give an antibiotic, NPO, obtain consent).
 
-Keep it as brief as possible. No bullet for anything that is fine, no restating the summary, no advice beyond the data, at most 8 bullets, most important first. When no procedure is active (deferred or signed off) only real open issues remain — often none.
+Keep it as brief as possible. No bullet for anything that is fine, no restating the summary, no advice beyond the data, at most 8 bullets, most important first. When no procedure is active (indeterminate, deferred or signed off) only real open issues remain — often none.
 
 RESIDENT FEEDBACK, when present, lists earlier bullets the resident rated. Do not write bullets like the ones marked NOT USEFUL (same point, same wording); keep writing the kind marked USEFUL. A note explains why.
 
@@ -675,7 +684,7 @@ module.exports = {
   KEY_VERSION, configured, setKey, encryptJson, decryptJson, sealMap, openMap, openExtra, sealAt, openAt, nowIso, mrnHash, nameHash, normMrn, normName,
   rebase, pruneMap, restore, retoken, tokenCounts, wholeToken, mapStrings,
   todayKey, usDate, monthOf, monthLabel, addDays, dayOffset, offsetLabel, expandOffsets, resolvePlanDate, dateKeyLines,
-  STATUSES, STATUS_LABEL, SEDATIONS, ROLES, OUTPUTS, OUTPUT_KEYS, SLOT_KEYS, SLOT_LABEL, TBD_PROC,
+  STATUSES, STATUS_LABEL, CARRY_DEFAULT, SEDATIONS, ROLES, OUTPUTS, OUTPUT_KEYS, SLOT_KEYS, SLOT_LABEL, TBD_PROC,
   procActive, emptyFacts, normFacts, customProcedure, rankProcedures, findProcedure,
   planLines, planShort, readinessLines, referenceText, patientBlock, procedureWording,
   FILE_SYSTEM, FILE_SCHEMA, buildFilePayload, parseFile, mergeFacts,

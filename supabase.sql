@@ -494,10 +494,22 @@ alter table ir_templates enable row level security;
 create sequence if not exists ir_record_seq;
 create sequence if not exists ir_touch_seq;        -- orders 'most recently opened / rated' without a timestamp
 
+-- A shift is one working day's list. Its date is operational, not patient
+-- data, so it is plaintext. A patient belongs to at most one shift; starting
+-- a new shift moves the patients that are carried over and leaves the rest
+-- on the shift they were on. Nothing is deleted.
+create table if not exists ir_shifts (
+  id bigint generated always as identity primary key,
+  shift_date date not null unique,
+  started_at timestamptz not null default now(),          -- the most recently started shift is the current one
+  carried_from_shift_id bigint references ir_shifts(id) on delete set null,
+  note text not null default ''
+);
+
 create table if not exists ir_patients (
   id uuid primary key default gen_random_uuid(),
   record_no text unique not null,                -- 'IR-0001', shown in the workbook instead of a name
-  status text not null default 'pending' check (status in ('ready', 'pending', 'deferred', 'signed_off')),
+  status text not null default 'indeterminate' check (status in ('ready', 'pending', 'indeterminate', 'deferred', 'signed_off')),
   outpatient boolean not null default false,     -- signed off with an outpatient plan
   procedure_key text,                            -- ir_procedures.key
   sedation text not null default 'Moderate',
@@ -518,6 +530,12 @@ create table if not exists ir_patients (
   consult_month text not null,                   -- 'YYYY-MM'; the consult date itself is in the identifier blob
   opened_seq bigint not null default nextval('ir_touch_seq')   -- bumped when opened; orders the chat's patient dropdown
 );
+-- For a database created before shifts and the 'indeterminate' status
+alter table ir_patients add column if not exists shift_id bigint references ir_shifts(id) on delete set null;
+alter table ir_patients alter column status set default 'indeterminate';
+alter table ir_patients drop constraint if exists ir_patients_status_check;
+alter table ir_patients add constraint ir_patients_status_check check (status in ('ready', 'pending', 'indeterminate', 'deferred', 'signed_off'));
+create index if not exists ir_patients_shift_idx on ir_patients (shift_id);
 create index if not exists ir_patients_opened_idx on ir_patients (opened_seq desc);
 create index if not exists ir_patients_mrn_idx on ir_patients (mrn_hash);
 create index if not exists ir_patients_name_idx on ir_patients (name_hash);
@@ -542,10 +560,12 @@ create table if not exists ir_plan_events (
   status text not null,
   procedure_key text,
   day_offset int,                                -- procedure day relative to the day the patient was started, not a calendar date
-  via text not null,                             -- paste | status_button | by_hand
+  via text not null,                             -- paste | status_button | by_hand | carry_over
+  from_shift_id bigint references ir_shifts(id) on delete set null,   -- carry_over: the shift the patient came from
   month text not null,                           -- 'YYYY-MM'
   at_ct bytea, at_iv bytea, at_tag bytea         -- when it changed, encrypted
 );
+alter table ir_plan_events add column if not exists from_shift_id bigint references ir_shifts(id) on delete set null;
 create index if not exists ir_plan_events_patient_idx on ir_plan_events (patient_id, id desc);
 
 -- Template history. ir_templates stays the live row; each save copies the
@@ -675,6 +695,7 @@ create table if not exists ir_chat_messages (
 );
 create index if not exists ir_chat_patient_idx on ir_chat_messages (patient_id, id);
 
+alter table ir_shifts enable row level security;
 alter table ir_patients enable row level security;
 alter table ir_inputs enable row level security;
 alter table ir_plan_events enable row level security;

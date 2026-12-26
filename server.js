@@ -5263,10 +5263,17 @@ async function ensureAppSettingsSchema() {
 const IR_WORKSPACE_DDL = [
   `create sequence if not exists ir_record_seq`,
   `create sequence if not exists ir_touch_seq`,
+  `create table if not exists ir_shifts (
+  id bigint generated always as identity primary key,
+  shift_date date not null unique,
+  started_at timestamptz not null default now(),          
+  carried_from_shift_id bigint references ir_shifts(id) on delete set null,
+  note text not null default ''
+)`,
   `create table if not exists ir_patients (
   id uuid primary key default gen_random_uuid(),
   record_no text unique not null,                
-  status text not null default 'pending' check (status in ('ready', 'pending', 'deferred', 'signed_off')),
+  status text not null default 'indeterminate' check (status in ('ready', 'pending', 'indeterminate', 'deferred', 'signed_off')),
   outpatient boolean not null default false,     
   procedure_key text,                            
   sedation text not null default 'Moderate',
@@ -5287,6 +5294,11 @@ const IR_WORKSPACE_DDL = [
   consult_month text not null,                   
   opened_seq bigint not null default nextval('ir_touch_seq')   
 )`,
+  `alter table ir_patients add column if not exists shift_id bigint references ir_shifts(id) on delete set null`,
+  `alter table ir_patients alter column status set default 'indeterminate'`,
+  `alter table ir_patients drop constraint if exists ir_patients_status_check`,
+  `alter table ir_patients add constraint ir_patients_status_check check (status in ('ready', 'pending', 'indeterminate', 'deferred', 'signed_off'))`,
+  `create index if not exists ir_patients_shift_idx on ir_patients (shift_id)`,
   `create index if not exists ir_patients_opened_idx on ir_patients (opened_seq desc)`,
   `create index if not exists ir_patients_mrn_idx on ir_patients (mrn_hash)`,
   `create index if not exists ir_patients_name_idx on ir_patients (name_hash)`,
@@ -5308,9 +5320,11 @@ const IR_WORKSPACE_DDL = [
   procedure_key text,
   day_offset int,                                
   via text not null,                             
+  from_shift_id bigint references ir_shifts(id) on delete set null,   
   month text not null,                           
   at_ct bytea, at_iv bytea, at_tag bytea         
 )`,
+  `alter table ir_plan_events add column if not exists from_shift_id bigint references ir_shifts(id) on delete set null`,
   `create index if not exists ir_plan_events_patient_idx on ir_plan_events (patient_id, id desc)`,
   `alter table ir_templates add column if not exists version int not null default 1`,
   `create table if not exists ir_template_versions (
@@ -5456,6 +5470,7 @@ async function ensureIrSchema() {
          JSON.stringify({ findings: p.brief_op_findings || '', post_plan: p.post_procedure_plan || [], recontact_for: p.recontact_for || '' })]);
     }
     if (!irstore.configured()) console.warn('[ir] IR_KEY is missing or not 32 bytes of base64 — the IR workspace routes answer 503 until it is set');
+    console.log(`✅ IR schema ensured (workspace tables + shifts; storage key ${irstore.configured() ? 'set' : 'MISSING'})`);
   } catch (e) {
     console.error('IR schema ensure failed:', e.message);
   }

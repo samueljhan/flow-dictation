@@ -157,6 +157,14 @@ test('built-in rules: plan lines follow status, bleeding risk, blood thinners an
   assert.ok(low.includes('Consent obtained from patient.'));
 
   assert.match(S.planLines(patient({ status: 'pending' }), gtube, ref)[0], /date pending IR suite availability\.$/);
+  // Indeterminate: nothing is planned or held, and the note says so
+  assert.deepEqual(S.STATUSES, ['ready', 'pending', 'indeterminate', 'deferred', 'signed_off']);
+  assert.deepEqual(S.CARRY_DEFAULT, ['ready', 'pending', 'indeterminate']);
+  assert.deepEqual(S.planLines(patient({ status: 'indeterminate' }), gtube, ref),
+    ['IR plan not yet determined; percutaneous gastrostomy tube placement with image guidance is under consideration.', 'Will continue to follow.']);
+  assert.deepEqual(S.planLines(patient({ status: 'indeterminate' }), S.TBD_PROC, ref), ['IR plan not yet determined.', 'Will continue to follow.']);
+  assert.equal(S.planShort(patient({ status: 'indeterminate' }), gtube, ref), 'plan not decided yet (G tube under consideration).');
+  assert.equal(S.planShort(patient({ status: 'indeterminate' }), S.TBD_PROC, ref), 'plan not decided yet.');
   const deferred = S.planLines(patient({ status: 'deferred', facts: { plan: { date: '', comment: 'febrile, on pressors' } } }), gtube, ref);
   assert.equal(deferred[0], 'No percutaneous gastrostomy tube placement with image guidance at this time, febrile, on pressors.');
   assert.match(deferred[1], /^Please re-contact IR for /);

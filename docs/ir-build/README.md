@@ -83,6 +83,23 @@ The DDL in force is in `supabase.sql` and mirrored in `ensureIrSchema()` in
    hand in the database. The label is the only effect: the rules engine uses
    the reference either way.
 
+## Added after the spec
+
+- **Shifts.** `ir_shifts` is one working day's list; `ir_patients.shift_id`
+  says which shift a patient is on. The rail, the List, the chat's dropdown
+  and the chat's workup list follow the current shift (the one started or
+  re-opened most recently); "All patients" lifts the filter. Starting a shift
+  for the day after the latest earlier one offers that shift's patients to
+  carry over (ready, pending and indeterminate ticked; deferred and signed off
+  unticked). Any other date starts empty. Nothing is deleted. Filing a paste
+  puts the patient on the running shift.
+- **Shift dates are plaintext.** They are operational, not patient data.
+  `ir_shifts.shift_date` and `started_at` are the one place a full date is
+  stored in the clear, and a patient row points at one through `shift_id`.
+  The patient tables themselves still hold no full date.
+- **`indeterminate` status** (white), between pending and deferred, and the
+  default for a newly filed patient: not sure yet what IR is doing.
+
 ## Smaller differences
 
 - In chat the model sees day offsets ("D+3"), never dates. The stored answer

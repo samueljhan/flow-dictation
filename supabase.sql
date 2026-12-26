@@ -374,8 +374,12 @@ alter table reports add column if not exists cleared_at timestamptz;
 -- ensureTelemetrySchema() in server.js; idempotent both ways.
 -- ============================================================
 
--- Scrub state is per message now (the daily job scrubs any message older than
--- 14 days with scrubbed_at null). referenced_report_id on a message records
+-- Scrub state is per message. The message-age scrub (any message older than
+-- CHAT_SCRUB_IDLE_DAYS with scrubbed_at null) is OFF unless the server runs
+-- with CHAT_SCRUB_ENABLED=true (2026-12): by default nothing on the DR side is
+-- rewritten on a timer, and POST /api/chats/scrub-inactive answers
+-- {disabled:true}. Messages scrubbed before the switch stay as they are.
+-- referenced_report_id on a message records
 -- which report was in context for that exchange — history, so no FK; the
 -- live attachment on the chat row follows the report (set null on delete).
 alter table assist_messages add column if not exists scrubbed_at timestamptz;

@@ -2230,7 +2230,10 @@ app.post('/api/assist/feedback', async (req, res) => {
 // from that one stream, server-side, token-budgeted (budgetHistory).
 // Chat text can carry pasted report content, so it has a scrub obligation:
 // the daily Cloud Scheduler job destructively scrubs every message older
-// than 14 days (per message, idempotent — scrubOldMessages below).
+// than 14 days (per message, idempotent — scrubOldMessages below) — but ONLY
+// when CHAT_SCRUB_ENABLED=true. It is off by default (2026-12): nothing on
+// the DR side is altered on a timer; the route answers {disabled:true} so the
+// existing scheduler job keeps getting a 200.
 // No endpoint returns chat text in bulk beyond the UI read; any future
 // export must scrub unscrubbed messages in memory the way
 // /api/training/impression-pairs does.
@@ -2367,6 +2370,9 @@ const CHAT_SCRUB_BATCH_CHARS = 40000;
 const CHAT_SCRUB_MAX_MESSAGES = 400;
 // Name kept from the per-chat era so the deployed variable still applies
 const CHAT_SCRUB_IDLE_DAYS = parseInt(process.env.CHAT_SCRUB_IDLE_DAYS, 10) || 14;
+// The timed scrub is OFF unless this is exactly 'true'. The function and the
+// route stay, so it can be turned back on (or run on purpose) later.
+const CHAT_SCRUB_ENABLED = String(process.env.CHAT_SCRUB_ENABLED || '').toLowerCase() === 'true';
 async function scrubOldMessages(days = CHAT_SCRUB_IDLE_DAYS, limit = CHAT_SCRUB_MAX_MESSAGES) {
   const rows = await db.many(
     `select id, content from assist_messages
@@ -2443,6 +2449,11 @@ async function schedulerAuthorized(req) {
 app.post('/api/chats/scrub-inactive', async (req, res) => {
   const via = await schedulerAuthorized(req);
   if (!via) return res.status(401).json({ error: 'Not authorized' });
+  // Off by default: no rows are read or written, and the scheduler sees a 200
+  if (!CHAT_SCRUB_ENABLED) {
+    console.log(`[scrub] message-age run skipped: CHAT_SCRUB_ENABLED is not true (via ${via})`);
+    return res.json({ via, disabled: true });
+  }
   if (!requireDb(res)) return;
   try {
     const days = Math.max(1, parseInt(req.query.days, 10) || CHAT_SCRUB_IDLE_DAYS);
@@ -5208,14 +5219,27 @@ app.use((err, req, res, next) => {
   res.status(status).json({ error: status === 413 ? 'Request too large' : status < 500 ? 'Bad request' : 'Server error' });
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`🏥 Flow Dictation running on port ${PORT}`);
-  console.log(`✨ Models: ${MODEL_REPORT} (reports), ${MODEL_REVIEW} (review, de-identified pipeline) — full routing table above`);
-  console.log(`🗄️  Database: ${db.configured ? db.describe() : 'NOT CONFIGURED'}`);
-  ensureTelemetrySchema().then(ensureChatSchema);   // chats touch assist_feedback, ensured first
-  ensurePreferencesSchema();
-  ensureIrSchema();
-  ensureReportColumns();
-  ensureAppSettingsSchema().then(loadAuthOverrides);
-  backfillActiveShift();
-});
+// Every idempotent startup migration. Resolves when all have settled (each
+// logs its own failure and never rejects).
+function ensureSchemas() {
+  return Promise.all([
+    ensureTelemetrySchema().then(ensureChatSchema),   // chats touch assist_feedback, ensured first
+    ensurePreferencesSchema(),
+    ensureIrSchema(),
+    ensureReportColumns(),
+    ensureAppSettingsSchema().then(loadAuthOverrides),
+    backfillActiveShift()
+  ]);
+}
+
+// Under test (FD_TEST=1) the harness owns the listener and awaits the
+// migrations itself; everywhere else requiring or running this file serves.
+module.exports = { app, ensureSchemas };
+if (process.env.FD_TEST !== '1') {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`🏥 Flow Dictation running on port ${PORT}`);
+    console.log(`✨ Models: ${MODEL_REPORT} (reports), ${MODEL_REVIEW} (review, de-identified pipeline) — full routing table above`);
+    console.log(`🗄️  Database: ${db.configured ? db.describe() : 'NOT CONFIGURED'}`);
+    ensureSchemas();
+  });
+}

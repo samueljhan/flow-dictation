@@ -183,7 +183,7 @@ function newRedaction() {
 
 function tokenFor(state, type, identifier) {
   const stem = tokenStem(type);
-  const key = stem + ' ' + identifier;
+  const key = stem + '\u0000' + identifier;
   let token = state.byIdentifier.get(key);
   if (!token) {
     state.counters[stem] = (state.counters[stem] || 0) + 1;

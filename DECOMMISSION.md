@@ -97,6 +97,10 @@ Both were generated and printed once in a chat session on 2026-08-22; rotate now
 - [ ] `supabase.sql`, `seed.sql`, `update-impression-style.sql` in the repo are now historical; either delete them
       or rename `supabase.sql` → `schema.sql` and strip the RLS lines so it documents the Cloud SQL schema.
 
+- [ ] Cloud Scheduler job `fd-scrub-inactive-chats` (daily `POST /api/chats/scrub-inactive`) is now a no-op unless the
+      Cloud Run service has `CHAT_SCRUB_ENABLED=true` — the route answers `200 {disabled:true}`. Pause or delete it:
+      `gcloud scheduler jobs pause fd-scrub-inactive-chats --location=us-east1` (or `... jobs delete ...`).
+
 ## 5. Done when
 
 - [ ] Railway shows no service, Supabase project is deleted (or paused with a rotated password), both Cloud SQL

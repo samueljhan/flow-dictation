@@ -1,0 +1,480 @@
+// IR workspace against the real server and a throwaway database, with both
+// model providers stubbed (see test-support/harness.js). Skipped unless a
+// throwaway Postgres is available.
+//
+// What every subtest is really checking, one way or another:
+//   - no identifier reaches a model in ANY new IR call (file, overview, the
+//     six outputs, chat) — the stub records every payload
+//   - no identifier is readable at rest in an ir_* table
+//   - what comes back to the screen is restored
+//   - the DR tables do not move
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const harness = require('../test-support/harness');
+const irstore = require('../irstore');
+
+const TODAY = '2026-12-26';                       // a Saturday; 12/29 is D+3 (Tue)
+// Identifiers in the pastes below. None may reach a model or sit readable in a row.
+const IDS = ['Whitlock', 'Marian', '48213377', '04/02/1948', '555-201-8890', 'Ramaswamy', '12/24/2026', '12/29/2026',
+  'Karen', '99887766', 'Delacroix', '70551234', 'Nguyen', '31317777'];
+const PASTE_HP = `Patient: Whitlock, Marian  MRN: 48213377  DOB 04/02/1948
+IR consult for G tube placement, requested by Dr. Ramaswamy. ACC# 99887766
+78 yo female with left MCA stroke and dysphagia. On apixaban.
+INR 1.2 on 12/24/2026. Patient lacks capacity; daughter Karen Whitlock 555-201-8890 consents.`;
+
+const leaks = text => IDS.filter(id => String(text).includes(id));
+const first = (text, re) => (re.exec(text) || [])[1] || '';
+
+test('IR workspace', { skip: harness.skip }, async t => {
+  const h = await harness.start();
+  t.after(() => h.stop());
+  h.model.names = ['Whitlock, Marian', 'Marian Whitlock', 'Karen Whitlock', 'Delacroix, Jean', 'Nguyen, Bao'];
+
+  // The stub model. It only ever sees redacted text, so what it returns is
+  // built from the tokens in front of it — like the real one.
+  let fileExtra = () => ({});
+  h.model.answer = rec => {
+    const sys = rec.system, msg = rec.message;
+    if (sys.startsWith('You file pasted chart text')) {
+      const paste = msg.split('=== PASTED TEXT ===\n')[1] || '';
+      const out = {
+        slot: /INR|WBC/.test(paste) && !/consult/i.test(paste) ? 'labs' : 'hp',
+        patient: { name: first(paste, /Patient: (\[NAME_\d+\])/), mrn: first(paste, /MRN:? (\[MRN_\d+\])/), dob: first(paste, /DOB (\[DATE_\d+\])/) },
+        fields: {
+          age: first(paste, /(\d+) yo/), sex: /female/.test(paste) ? 'female' : '',
+          hx: /stroke/.test(paste) ? 'left MCA stroke and dysphagia' : '',
+          meds_add: /apixaban/.test(paste) ? ['apixaban'] : [],
+          labs: { inr: first(paste, /INR ([\d.]+)/), inr_date: first(paste, /INR [\d.]+ on (\[DATE_\d+\])/), plt: first(paste, /platelets (\d+)/) },
+          capacity: /lacks capacity/.test(paste) ? 'no' : '',
+          contact: { name: first(paste, /daughter (\[NAME_\d+\])/), rel: /daughter/.test(paste) ? 'daughter' : '', phone: first(paste, /(\[PHONE_\d+\])/) }
+        },
+        plan: /G tube/.test(paste) ? { status: 'pending', procedure: 'gtube' } : {}
+      };
+      const extra = fileExtra(paste);
+      return JSON.stringify({ ...out, ...extra, fields: { ...out.fields, ...(extra.fields || {}) }, plan: { ...out.plan, ...(extra.plan || {}) } });
+    }
+    if (sys.startsWith('You write the Overview')) {
+      const name = first(msg, /Patient name \(Last, First\): (\[NAME_\d+\])/);
+      const phone = first(msg, /(\[PHONE_\d+\])/);
+      return JSON.stringify({ bullets: [
+        { kind: 'pending', text: 'Hold apixaban for 2 doses prior to the procedure.' },
+        { kind: 'need', text: `Consent not yet obtained for ${name}; call the daughter at ${phone}.` },
+        { kind: 'need', text: 'No attending is set.' }] });
+    }
+    if (sys.startsWith('You are the assistant inside an interventional radiology')) {
+      const name = first(msg, /Patient name \(Last, First\): (\[NAME_\d+\])/);
+      return `${name} is scheduled for D+3 (Tue). Consent is still needed.`;
+    }
+    // The note engine
+    const name = first(msg, /Patient name \(First Last\): (\[NAME_\d+\])/);
+    const mrn = first(msg, /MRN: (\[MRN_\d+\])/);
+    return `===NOTE===\nIR note for ${name} (MRN ${mrn}).\nPlan: G tube.\nAttending: Dr. ***\n===TO CONFIRM===\n- Attending\n===DISCREPANCIES===\nNone`;
+  };
+
+  // Everything stored in ir_* tables, as text (bytea shows as hex of ciphertext)
+  const IR_TABLES = ['ir_patients', 'ir_inputs', 'ir_plan_events', 'ir_note_drafts', 'ir_note_versions', 'ir_overview_notes',
+    'ir_overview_feedback', 'ir_case_log', 'ir_chat_messages'];
+  async function atRest() {
+    let all = '';
+    for (const table of IR_TABLES) all += (await h.db.many(`select row_to_json(x)::text as j from ${table} x`)).map(r => r.j).join('\n');
+    return all;
+  }
+  const noLeaksToModels = (m, what) => {
+    const calls = h.since(m);
+    assert.ok(calls.length > 0, `${what}: a model was called`);
+    for (const c of calls) assert.deepEqual(leaks(c.system + '\n' + c.message), [], `${what}: identifiers in a ${c.provider} payload`);
+    return calls;
+  };
+  const drBefore = await h.counts(n => !n.startsWith('ir_') && n !== 'api_calls');
+  let pid;
+
+  await t.test('IR_KEY missing → every workspace route answers 503 and nothing else runs', async () => {
+    const key = process.env.IR_KEY;
+    irstore.setKey('');
+    try {
+      for (const spec of ['GET /api/ir/patients', 'GET /api/ir/workbook', 'GET /api/ir/bootstrap']) {
+        const r = await h.api(spec);
+        assert.equal(r.status, 503);
+        assert.deepEqual(r.body, { error: 'IR storage key not configured' });
+      }
+      const m = h.mark();
+      const r = await h.api('POST /api/ir/file', { text: PASTE_HP, today: TODAY });
+      assert.equal(r.status, 503);
+      assert.equal(h.since(m).length, 0);
+      assert.equal(h.calls.redact.length, m.r);
+      assert.equal((await h.counts(n => n === 'ir_patients')).ir_patients, 0);
+    } finally { irstore.setKey(key); }
+    assert.equal((await h.api('GET /api/ir/patients')).status, 200);
+    assert.equal((await h.api('GET /api/ir/patients', undefined, { auth: false })).status, 401);
+  });
+
+  await t.test('File it: redacted before the model, routed by MRN, stored as tokens beside encrypted maps', async () => {
+    const m = h.mark();
+    const r = await h.api('POST /api/ir/file', { text: PASTE_HP, today: TODAY });
+    assert.equal(r.status, 200);
+    const calls = noLeaksToModels(m, 'file');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].provider, 'claude');             // redaction verified → Claude
+    assert.match(calls[0].message, /\[MRN_1\]/);
+    pid = r.body.patient_id;
+    assert.equal(r.body.is_new, true);
+
+    // The screen gets the real values back
+    const p = r.body.patient;
+    assert.equal(p.name.display, 'Whitlock, Marian');
+    assert.equal(p.mrn, '48213377');
+    assert.equal(p.record_no, 'IR-0001');
+    assert.equal(p.status, 'pending');
+    assert.equal(p.procedure.key, 'gtube');
+    assert.equal(p.sedation, 'Moderate');
+    assert.equal(p.facts.labs.inr, '1.2');
+    assert.equal(p.facts.labs.inr_date, '12/24/2026');
+    assert.deepEqual(p.facts.meds, ['apixaban']);
+    assert.deepEqual(p.facts.contact, { name: 'Karen Whitlock', rel: 'daughter', phone: '555-201-8890' });
+    assert.equal(r.body.filed.slot, 'hp');
+    assert.ok(r.body.filed.identifiers >= 6);
+    assert.deepEqual(leaks(r.body.filed.received), []);    // "What the model received"
+    assert.ok(r.body.filed.changes.some(c => c.startsWith('Procedure: G tube')));
+
+    // At rest: tokens and ciphertext only
+    assert.deepEqual(leaks(await atRest()), []);
+    const row = await h.db.one(`select * from ir_patients where id = $1`, [pid]);
+    assert.ok(row.ident_ct && row.ident_iv && row.ident_tag && row.map_ct);
+    assert.equal(row.key_version, 1);
+    assert.equal(row.mrn_hash, irstore.mrnHash('48213377'));
+    assert.equal(row.name_hash, irstore.nameHash('Whitlock'));
+    assert.deepEqual(irstore.decryptJson(row.ident_ct, row.ident_iv, row.ident_tag),
+      { name: { last: 'Whitlock', first: 'Marian' }, mrn: '48213377', dob: '04/02/1948', sex: 'female', accession: '' });
+    const input = await h.db.one(`select * from ir_inputs where patient_id = $1`, [pid]);
+    assert.match(input.text_redacted, /\[MRN_\d+\]/);
+    assert.equal(irstore.restore(input.text_redacted, irstore.openMap(input)), PASTE_HP);   // round trip through encrypt/decrypt
+    assert.equal(input.id_counts.MRN, 1);
+
+    // A paste with the same MRN goes to this patient even though another is "open"
+    const other = await h.api('POST /api/ir/file', { text: 'Patient: Delacroix, Jean MRN: 70551234\nIR consult. 61 yo.', today: TODAY });
+    assert.equal(other.body.is_new, true);
+    assert.equal(other.body.patient.record_no, 'IR-0002');
+    const labs = await h.api('POST /api/ir/file', { text: 'MRN: 48213377\nINR 1.4 on 12/24/2026, platelets 210', patient_id: other.body.patient_id, today: TODAY });
+    assert.equal(labs.body.patient_id, pid);
+    assert.equal(labs.body.is_new, false);
+    assert.equal(labs.body.patient.facts.labs.inr, '1.4');
+    assert.equal(labs.body.patient.facts.labs.plt, '210');
+    assert.equal(labs.body.patient.sources.length, 2);
+    // No identifier in the paste → the open patient
+    const typed = await h.api('POST /api/ir/file', { text: 'platelets 198', patient_id: pid, today: TODAY });
+    assert.equal(typed.body.patient_id, pid);
+    assert.equal(typed.body.patient.facts.labs.plt, '198');
+    assert.equal((await h.counts(n => n === 'ir_patients')).ir_patients, 2);
+  });
+
+  await t.test('a typed plan: weekday resolved server-side, attending kept, new procedure joins the library', async () => {
+    fileExtra = paste => ({ slot: 'exam', patient: {}, plan: { status: 'ready', procedure: 'gtube', date: 'Tuesday', sedation: 'Minimal', attending: first(paste, /with (\[NAME_\d+\])/), consented: 'false' } });
+    const m = h.mark();
+    const r = await h.api('POST /api/ir/file', { text: 'G tube Tuesday with Dr. Okafor, minimal sedation, still needs consent', patient_id: pid, today: TODAY });
+    fileExtra = () => ({});
+    for (const c of h.since(m)) assert.ok(!/Okafor/.test(c.message), 'a doctor name reached a model');
+    const p = r.body.patient;
+    assert.equal(p.status, 'ready');
+    assert.equal(p.facts.plan.date, '12/29/2026');
+    assert.equal(p.sedation, 'Minimal');
+    assert.equal(p.attending, 'Okafor');
+    assert.deepEqual(leaks(await atRest()), []);
+    const events = await h.db.many(`select status, procedure_key, day_offset, via from ir_plan_events where patient_id = $1 order by id`, [pid]);
+    assert.deepEqual(events[events.length - 1], { status: 'ready', procedure_key: 'gtube', day_offset: 3, via: 'paste' });
+  });
+
+  await t.test('procedures: ranked by use, typing filters, a custom one persists with nothing assumed', async () => {
+    await h.db.query(`update ir_procedures set use_count = 7 where key = 'port'`);
+    let list = (await h.api('GET /api/ir/procedures')).body.procedures;
+    assert.equal(list[0].key, 'port');
+    assert.equal(list[1].key, 'gtube');                    // used once, by the paste above
+    const rest = list.slice(2).map(x => x.short_name);
+    assert.deepEqual(rest, [...rest].sort((a, b) => a.localeCompare(b)));
+    assert.deepEqual((await h.api('GET /api/ir/procedures?q=pcn')).body.procedures.map(x => x.key).sort(), ['pcn_ex', 'pcn_new']);
+
+    const r = await h.api('PUT /api/ir/patients/' + pid, { procedure_name: 'Thoracic duct embolization', today: TODAY });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.patient.procedure.custom, true);
+    assert.equal(r.body.patient.procedure.bleeding_risk, null);
+    list = (await h.api('GET /api/ir/procedures?q=thoracic')).body.procedures;
+    assert.equal(list.length, 1);
+    assert.equal(list[0].custom, true);
+    assert.equal(list[0].use_count, 1);
+    assert.deepEqual([list[0].bleeding_risk, list[0].abx, list[0].consent], [null, {}, {}]);
+    // Same name again is the same row, and picking it again counts
+    const again = await h.api('POST /api/ir/procedures', { name: 'thoracic duct embolization' });
+    assert.equal(again.body.created, false);
+    // A name carrying an identifier is refused
+    assert.equal((await h.api('POST /api/ir/procedures', { name: 'Drain for MRN 48213377' })).status, 400);
+    // The resident fills in what the reference lacks; built-ins stay locked
+    const edit = await h.api('PUT /api/ir/procedures/' + list[0].key, { bleeding_risk: 'high', abx: { k: 'no', note: 'None routinely.' }, consent: { proc: 'Thoracic duct embolization' } });
+    assert.equal(edit.body.procedure.bleeding_risk, 'high');
+    assert.equal((await h.api('PUT /api/ir/procedures/gtube', { bleeding_risk: 'low' })).status, 400);
+    // Back to the G tube for the rest
+    const back = await h.api('PUT /api/ir/patients/' + pid, { procedure_key: 'gtube', sedation: 'Moderate', today: TODAY });
+    assert.equal(back.body.patient.procedure.key, 'gtube');
+    const g = (await h.api('GET /api/ir/procedures?q=gastrostomy')).body.procedures;
+    assert.deepEqual(g.map(x => [x.key, x.use_count]), [['gtube', 2]]);
+  });
+
+  await t.test('Overview: bullets redacted out, restored back; feedback and own notes persist as tokens', async () => {
+    const m = h.mark();
+    const r = await h.api('POST /api/ir/patients/' + pid + '/overview', { today: TODAY });
+    assert.equal(r.status, 200);
+    const calls = noLeaksToModels(m, 'overview');
+    assert.match(calls[0].message, /RULE CHECK/);
+    assert.match(calls[0].message, /Hold apixaban for 4 doses \(6 doses if CrCl under 50\) prior to the procedure\./);                 // from ir_reference, not from the model
+    const bullets = r.body.patient.overview.bullets;
+    assert.equal(bullets.length, 3);
+    assert.equal(bullets[1].text, 'Consent not yet obtained for Whitlock, Marian; call the daughter at 555-201-8890.');
+
+    const fb = await h.api('PUT /api/ir/patients/' + pid + '/overview-feedback',
+      { hash: bullets[2].hash, rating: 'down', note: 'Dr. Ramaswamy is covering; Marian Whitlock already knows' });
+    assert.equal(fb.body.feedback.rating, 'down');
+    assert.equal(fb.body.feedback.note, 'Dr. Ramaswamy is covering; Marian Whitlock already knows');
+    await h.api('PUT /api/ir/patients/' + pid + '/overview-feedback', { hash: bullets[0].hash, read: true });
+    const note = await h.api('POST /api/ir/patients/' + pid + '/notes', { text: 'Call Karen Whitlock 555-201-8890 before 5' });
+    assert.equal(note.body.note.text, 'Call Karen Whitlock 555-201-8890 before 5');
+    assert.deepEqual(leaks(await atRest()), []);
+
+    // Reload: everything is where it was left
+    const p = (await h.api('GET /api/ir/patients/' + pid)).body.patient;
+    assert.equal(p.overview.bullets[2].rating, 'down');
+    assert.equal(p.overview.bullets[2].note, 'Dr. Ramaswamy is covering; Marian Whitlock already knows');
+    assert.equal(p.overview.bullets[0].read, true);
+    assert.deepEqual(p.overview.notes.map(n => n.text), ['Call Karen Whitlock 555-201-8890 before 5']);
+
+    // The next generation is told what was not useful — still with no identifiers
+    const m2 = h.mark();
+    await h.api('POST /api/ir/patients/' + pid + '/overview', { today: TODAY });
+    const again = noLeaksToModels(m2, 'overview with feedback');
+    assert.match(again[0].message, /NOT USEFUL[\s\S]*No attending is set\./);
+    assert.match(again[0].message, /resident's note: \[NAME_\d+\] is covering/);
+    // Same bullet text → same hash → its rating and read mark carry over
+    const after = (await h.api('GET /api/ir/patients/' + pid)).body.patient.overview.bullets;
+    assert.equal(after[2].rating, 'down');
+    assert.equal(after[0].read, true);
+  });
+
+  await t.test('six outputs: each built through the redaction, restored, editable; a copy is a stored version', async () => {
+    for (const [key] of irstore.OUTPUTS) {
+      const m = h.mark();
+      const r = await h.api('POST /api/ir/patients/' + pid + '/outputs/' + key, { today: TODAY });
+      assert.equal(r.status, 200, key);
+      assert.equal(r.body.built, true);
+      const calls = noLeaksToModels(m, 'output ' + key);
+      assert.match(calls[0].message, /=== FILED DATA AND PLAN ===/);
+      assert.match(calls[0].message, /PLAN LINES/);
+      assert.match(r.body.draft.text, /^IR note for Marian Whitlock \(MRN 48213377\)\./, key);
+      // The attending on file is named in the instruction, never in the model payload
+      assert.ok(!/Okafor/.test(calls[0].message));
+    }
+    assert.deepEqual(leaks(await atRest()), []);
+    // A second click shows the stored draft without another model call
+    const m = h.mark();
+    const again = await h.api('POST /api/ir/patients/' + pid + '/outputs/consult', { today: TODAY });
+    assert.equal(again.body.built, false);
+    assert.equal(h.since(m).length, 0);
+
+    const text = again.body.draft.text;
+    const c1 = await h.api('POST /api/ir/patients/' + pid + '/outputs/consult/copy', { text });
+    assert.deepEqual(c1.body, { version: 1, stored: true });
+    assert.deepEqual((await h.api('POST /api/ir/patients/' + pid + '/outputs/consult/copy', { text })).body, { version: 1, stored: false });
+
+    // Edit, then copy: a second version that records how many lines changed
+    const edited = text.replace('Plan: G tube.', 'Plan: G tube 12/29/2026 with Dr. Ramaswamy.');
+    assert.equal((await h.api('PUT /api/ir/patients/' + pid + '/outputs/consult', { text: edited })).body.edited, true);
+    assert.deepEqual((await h.api('POST /api/ir/patients/' + pid + '/outputs/consult/copy', { text: edited })).body, { version: 2, stored: true });
+    const versions = await h.db.many(`select * from ir_note_versions where patient_id = $1 order by version`, [pid]);
+    assert.deepEqual(versions.map(v => [v.version, v.event, v.lines_changed]), [[1, 'copied', 0], [2, 'copied', 1]]);
+    assert.equal(irstore.restore(versions[1].text_redacted, irstore.openMap(versions[1])), edited);
+    assert.deepEqual(leaks(versions[1].text_redacted), []);
+    assert.deepEqual(leaks(await atRest()), []);
+
+    // The edit survives a reload and a change of plan; the untouched ones go stale
+    await h.api('PUT /api/ir/patients/' + pid, { consented: true, today: TODAY });
+    const p = (await h.api('GET /api/ir/patients/' + pid)).body.patient;
+    assert.equal(p.drafts.consult.text, edited);
+    assert.equal(p.drafts.consult.edited, true);
+    assert.equal(p.drafts.progress.stale, true);
+    const kept = await h.api('POST /api/ir/patients/' + pid + '/outputs/consult', { today: TODAY });
+    assert.equal(kept.body.built, false);
+    assert.equal(kept.body.draft.text, edited);
+    const rebuilt = await h.api('POST /api/ir/patients/' + pid + '/outputs/consult', { today: TODAY, rebuild: true });
+    assert.equal(rebuilt.body.built, true);
+    assert.equal(rebuilt.body.draft.edited, false);
+    await h.api('PUT /api/ir/patients/' + pid, { consented: false, today: TODAY });
+  });
+
+  await t.test('chat: one thread per patient; dates leave as day offsets and come back as dates', async () => {
+    const m = h.mark();
+    const question = 'Is Marian Whitlock (MRN 48213377) ready? Dr. Ramaswamy asked on 12/24/2026, call 555-201-8890.';
+    const r = await h.api('POST /api/ir/chat', { patient_id: pid, message: question, today: TODAY });
+    assert.equal(r.status, 200);
+    const calls = noLeaksToModels(m, 'chat');
+    const sent = calls[0].message;
+    assert.match(sent, /TODAY is D\+0 \(Saturday\)/);
+    assert.match(sent, /=== SCHEDULE[^\n]*\n- D\+3 \(Tue\): \[NAME_\d+\], Percutaneous gastrostomy tube placement with image guidance, Moderate sedation, \[NAME_\d+\], consent not yet obtained/);
+    assert.match(sent, /\[DATE_\d+\] is D-2 \(Thu\)/);                        // the INR date, as an offset
+    assert.match(sent, /=== WORKUP LIST[\s\S]*\[Pending\]/);                 // the other patient is in the list
+    assert.match(sent, /=== RECENTLY ENTERED/);
+    assert.match(calls[0].system, /GUIDELINE REFERENCE/);
+    assert.equal(r.body.text, 'Whitlock, Marian is scheduled for Tue 12/29/2026. Consent is still needed.');
+
+    const thread = (await h.api('GET /api/ir/chat?patient_id=' + pid)).body.messages;
+    assert.deepEqual(thread.map(x => [x.role, x.content]), [['user', question], ['assistant', 'Whitlock, Marian is scheduled for Tue 12/29/2026. Consent is still needed.']]);
+    const storedAnswer = await h.db.one(`select content_redacted from ir_chat_messages where patient_id = $1 and role = 'assistant'`, [pid]);
+    assert.match(storedAnswer.content_redacted, /^\[NAME_\d+\] is scheduled for Tue \[DATE_\d+\]\./);   // a date token, not an offset that goes stale
+    assert.deepEqual(leaks(await atRest()), []);
+    // The other patient's thread is its own
+    const other = (await h.api('GET /api/ir/patients')).body.patients.find(x => x.id !== pid);
+    assert.deepEqual((await h.api('GET /api/ir/chat?patient_id=' + other.id)).body.messages, []);
+    // A follow-up carries the earlier turns, still redacted
+    const m2 = h.mark();
+    await h.api('POST /api/ir/chat', { patient_id: pid, message: 'And the other one?', today: TODAY });
+    assert.match(noLeaksToModels(m2, 'chat follow-up')[0].message, /CONVERSATION SO FAR[\s\S]*RESIDENT: Is \[NAME_\d+\] \(MRN \[MRN_\d+\]\) ready\?/);
+    // The dropdown order: most recently opened first, name and status on each row
+    await h.api('GET /api/ir/patients/' + other.id + '?open=1');
+    const rows = (await h.api('GET /api/ir/patients')).body.patients.sort((a, b) => new Date(b.last_opened_at) - new Date(a.last_opened_at));
+    assert.equal(rows[0].id, other.id);
+    assert.deepEqual([rows[1].name, rows[1].status], ['Whitlock, Marian', 'ready']);
+  });
+
+  await t.test('redaction model pass down: nothing goes to Claude, and what is stored is sealed whole', async () => {
+    h.model.redactFails = true;
+    try {
+      const m = h.mark();
+      const r = await h.api('POST /api/ir/file', { text: 'Patient: Nguyen, Bao MRN: 31317777\n61 yo with left MCA stroke. IR consult for G tube.', today: TODAY });
+      assert.equal(r.status, 200);
+      const chat = await h.api('POST /api/ir/chat', { patient_id: r.body.patient_id, message: 'Is Bao Nguyen ready?', today: TODAY });
+      assert.equal(chat.status, 200);
+      const calls = h.since(m);
+      assert.ok(calls.length >= 2);
+      assert.ok(calls.every(c => c.provider === 'gemini'), 'unverified text went to Claude');
+      // Shown as typed, stored as one opaque token
+      assert.equal((await h.api('GET /api/ir/chat?patient_id=' + r.body.patient_id)).body.messages[0].content, 'Is Bao Nguyen ready?');
+      const stored = await h.db.many(`select content_redacted from ir_chat_messages where patient_id = $1 order by id`, [r.body.patient_id]);
+      assert.match(stored[0].content_redacted, /^\[ID_\d+\]$/);
+      const input = await h.db.one(`select text_redacted from ir_inputs where patient_id = $1`, [r.body.patient_id]);
+      assert.match(input.text_redacted, /^\[ID_\d+\]$/);
+      assert.deepEqual(leaks(await atRest()), []);
+    } finally { h.model.redactFails = false; }
+  });
+
+  await t.test('case log: ticking complete + scrubbed in adds the case; reflections are stored as tokens', async () => {
+    const a = await h.api('PUT /api/ir/patients/' + pid, { complete: true, today: TODAY });
+    assert.equal(a.body.message, undefined);
+    const b = await h.api('PUT /api/ir/patients/' + pid, { scrubbed_in: true, today: TODAY });
+    assert.equal(b.body.message, 'Added to Case log');
+    let cases = (await h.api('GET /api/ir/cases')).body.cases;
+    assert.equal(cases.length, 1);
+    assert.deepEqual([cases[0].case_date, cases[0].procedure_name, cases[0].attending, cases[0].role, cases[0].source],
+      ['12/29/2026', 'Percutaneous gastrostomy tube placement with image guidance', 'Okafor', 'First assistant', 'from_patient']);
+    // Unticking with nothing written removes it; with a reflection it stays
+    assert.equal((await h.api('PUT /api/ir/patients/' + pid, { scrubbed_in: false, today: TODAY })).body.message, 'Removed from Case log');
+    await h.api('PUT /api/ir/patients/' + pid, { scrubbed_in: true, today: TODAY });
+    cases = (await h.api('GET /api/ir/cases')).body.cases;
+    const went = 'Marian Whitlock tolerated it; Dr. Ramaswamy let me place the T-fasteners.';
+    await h.api('PUT /api/ir/cases/' + cases[0].id, { role: 'Primary operator', site: 'Main campus', went, learned: 'Insufflate more.' });
+    assert.equal((await h.api('PUT /api/ir/patients/' + pid, { scrubbed_in: false, today: TODAY })).body.message, 'Kept in Case log because it has notes');
+    const saved = (await h.api('GET /api/ir/cases')).body;
+    assert.deepEqual([saved.cases[0].role, saved.cases[0].site, saved.cases[0].went, saved.cases[0].learned], ['Primary operator', 'Main campus', went, 'Insufflate more.']);
+    assert.deepEqual(leaks(await atRest()), []);
+
+    // By hand; a new procedure typed here joins the library too
+    const hand = await h.api('POST /api/ir/cases', { date: '12/20/2026', procedure: 'Renal biopsy', attending: 'Dr. Lindqvist', role: 'Observer', site: 'Main campus', today: TODAY });
+    assert.equal(hand.body.procedure_created, true);
+    assert.equal(hand.body.case.attending, 'Lindqvist');
+    const table = (await h.api('GET /api/ir/cases')).body.table.split('\n');
+    assert.equal(table[0].split('\t').length, 9);
+    assert.equal(table.length, 3);
+    assert.match(table[2], /^12\/20\/2026\tRenal biopsy\t/);
+    assert.equal((await h.api('GET /api/ir/procedures?q=renal')).body.procedures[0].use_count, 1);
+  });
+
+  await t.test('template save bumps the version and keeps the one it replaced', async () => {
+    const before = (await h.api('GET /api/ir/templates')).body.templates.find(x => x.key === 'message');
+    assert.equal(before.version, 1);
+    const r = await h.api('PUT /api/ir/templates/message', { ...before, style_rules: before.style_rules + '\n- Sign off with "IR".' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.template.version, 2);
+    const kept = await h.db.many(`select version, style_rules from ir_template_versions where key = 'message'`);
+    assert.deepEqual(kept, [{ version: 1, style_rules: before.style_rules }]);
+  });
+
+  await t.test('workbook: read-only sheets, record numbers instead of names, text as stored', async () => {
+    const r = await h.api('GET /api/ir/workbook');
+    assert.equal(r.status, 200);
+    const w = r.body;
+    assert.deepEqual(leaks(JSON.stringify(w)), []);
+    assert.deepEqual(w.patients.map(p => p.record_no), ['IR-0001', 'IR-0002', 'IR-0003']);
+    assert.ok(w.raw.length >= 4 && w.raw.every(x => /^IR-\d{4}$/.test(x.record_no)));
+    assert.ok(w.plans.length >= 3);
+    assert.equal(w.notes.length, 2);
+    assert.equal(w.feedback.length, 2);
+    assert.ok(w.procedures.length >= 10);
+    assert.equal(w.templates.find(x => x.key === 'message').history.length, 1);
+    assert.ok(w.reference.bleeding && w.reference.antibiotics && w.reference.fasting);
+    assert.deepEqual(w.counts, { raw: w.raw.length, notes: 2, feedback: 2 });
+  });
+
+  await t.test('a key that cannot read a row shows tokens — nothing throws, nothing blanks', async () => {
+    const key = process.env.IR_KEY;
+    irstore.setKey(require('crypto').randomBytes(32).toString('base64'));
+    try {
+      const r = await h.api('GET /api/ir/patients/' + pid);
+      assert.equal(r.status, 200);
+      assert.equal(r.body.patient.name.display, 'IR-0001');
+      assert.match(r.body.patient.drafts.consult.text, /^IR note for \[NAME_\d+\] \(MRN \[MRN_\d+\]\)\./);
+      const chat = await h.api('GET /api/ir/chat?patient_id=' + pid);
+      assert.equal(chat.status, 200);
+      assert.match(chat.body.messages[0].content, /^Is \[NAME_\d+\] \(MRN \[MRN_\d+\]\) ready\?/);
+      assert.equal((await h.api('GET /api/ir/patients')).status, 200);
+      assert.equal((await h.api('GET /api/ir/cases')).status, 200);
+    } finally { irstore.setKey(key); }
+    assert.equal((await h.api('GET /api/ir/patients/' + pid)).body.patient.name.display, 'Whitlock, Marian');
+  });
+
+  await t.test('separation, IR → DR: no DR table changed, and the Assist conversation is untouched', async () => {
+    assert.deepEqual(await h.counts(n => !n.startsWith('ir_') && n !== 'api_calls'), drBefore);
+    const assist = await h.api('GET /api/assist/messages');
+    assert.equal(assist.status, 200);
+    assert.deepEqual(leaks(JSON.stringify(assist.body)), []);
+    assert.equal((await h.db.one(`select count(*)::int as n from assist_messages`)).n, 0);
+  });
+
+  await t.test('De-identify this patient: identifiers and every map are gone; the rows stay as tokens', async () => {
+    assert.equal((await h.api('POST /api/ir/patients/' + pid + '/deidentify', {})).status, 400);       // needs the record number
+    assert.equal((await h.api('GET /api/ir/patients/' + pid)).body.patient.deidentified, false);
+    const r = await h.api('POST /api/ir/patients/' + pid + '/deidentify', { confirm: 'IR-0001' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.deidentified, true);
+    assert.ok(r.body.rows_cleared > 5);
+
+    const row = await h.db.one(`select * from ir_patients where id = $1`, [pid]);
+    assert.deepEqual([row.ident_ct, row.ident_iv, row.ident_tag, row.map_ct, row.mrn_hash, row.name_hash, row.scrubbed], [null, null, null, null, null, null, true]);
+    for (const table of ['ir_inputs', 'ir_note_drafts', 'ir_note_versions', 'ir_overview_notes', 'ir_overview_feedback', 'ir_chat_messages', 'ir_case_log']) {
+      const left = await h.db.one(`select count(*)::int as n, count(map_ct)::int as maps from ${table} where patient_id = $1`, [pid]);
+      assert.ok(left.n > 0, table + ' rows kept');
+      assert.equal(left.maps, 0, table + ' maps cleared');
+    }
+    // Still renders, as tokens; and can no longer be changed or asked about
+    const p = (await h.api('GET /api/ir/patients/' + pid)).body.patient;
+    assert.equal(p.deidentified, true);
+    assert.equal(p.name.display, 'IR-0001');
+    assert.equal(p.mrn, '');
+    assert.match(p.overview.notes[0].text, /^Call \[NAME_\d+\] \[PHONE_\d+\] before 5$/);
+    assert.deepEqual(leaks(JSON.stringify(p)), []);
+    assert.equal((await h.api('PUT /api/ir/patients/' + pid, { status: 'deferred' })).status, 400);
+    const m = h.mark();
+    assert.equal((await h.api('POST /api/ir/chat', { patient_id: pid, message: 'ready?', today: TODAY })).status, 400);
+    assert.equal(h.since(m).length, 0);
+    // The same MRN pasted again starts a new record rather than re-identifying this one
+    const again = await h.api('POST /api/ir/file', { text: PASTE_HP, today: TODAY });
+    assert.equal(again.body.is_new, true);
+    assert.notEqual(again.body.patient_id, pid);
+    // The other patients are untouched
+    const others = (await h.api('GET /api/ir/patients')).body.patients;
+    assert.ok(others.some(x => x.name === 'Delacroix, Jean'));
+  });
+});

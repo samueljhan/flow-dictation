@@ -1,0 +1,8 @@
+/* IR workspace. Everything is scoped under .irw (or irw-/mini- prefixed) so
+   nothing here can restyle the DR pages. Colours follow the app's dark theme. */
+.irw { --ok: #5fb98a; --amber: #e0a832; --bad: #d9706a; --info: #7aa7d9; --line: #333333; --line2: #404040; --field: #2a2a2a; --card: #222222; --muted: #909090; --dim: #707070;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.irw-error { margin: 40px auto; max-width: 560px; border: 1px solid #5f3330; border-radius: 10px; background: #2a1d1c; color: #e8b4b0; padding: 14px 16px; font-size: 13px; line-height: 1.5; }
+.irw-link { background: none; border: none; padding: 0; color: #b8b8b8; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; text-align: left; }
+.irw-link:hover { color: #ffffff; }
+.mini-chips { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 4px; }

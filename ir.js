@@ -205,18 +205,75 @@ Name: *** | MRN: *** | <age/sex> | <key history> | Ask: <the ask> | Labs: <key l
     variants: []
   }
 ];
-const DEFAULT_BY_KEY = Object.fromEntries(DEFAULT_TEMPLATES.map(t => [t.key, t]));
+// ---- IR workspace outputs (built from a patient's filed data and plan) ----
+// Seeded beside DEFAULT_TEMPLATES and edited the same way; kept as their own
+// list because these three only make sense with a patient's FILED DATA AND
+// PLAN section, which the slot-based generator does not have.
+const WORKSPACE_TEMPLATES = [
+  {
+    key: 'blurb', name: 'Brief summary', sort_order: 6,
+    body: `<Last, First> <MRN> (<location>) — <age> yo <M or F> w/ <key history and the admission reason, abbreviated>. <key labs with their dates>. <"On " + blood thinners + "." — omit when none> Plan: <the SHORT PLAN line>`,
+    style_rules: `- One paragraph on a single line, no line breaks, no labels.
+- The MRN comes right after the name (it is pasted into Epic).
+- "Plan:" is followed by the SHORT PLAN line from FILED DATA AND PLAN, word for word.
+- Leave out any part the data does not have rather than writing ***, except the name, MRN and plan.`,
+    variants: []
+  },
+  {
+    key: 'consent', name: 'Consent', sort_order: 7,
+    body: `Procedure: <consent wording: procedure>
+
+Purpose: <consent wording: purpose>
+
+Benefit: <consent wording: benefit>
+
+Chance of meeting goal(s): <consent wording: chance>
+
+Performed by: Dr. ***
+
+Other risks: <consent wording: other risks>
+
+Other options: <consent wording: other options>
+
+Limitations: NONE
+
+Signature: <the patient's name, or the consent contact's name when the patient cannot consent>
+Relationship: <Self, or the consent contact's relationship>
+Number I called: <the consent contact's phone number — omit this line when the patient signs>
+Witness: ***`,
+    style_rules: `- Procedure, Purpose, Benefit, Chance, Other risks and Other options are the PROCEDURE LIBRARY ENTRY's consent wording, word for word, so a remade consent reads the same. With no library entry, each is ***.
+- Keep it broad; plain-language risks.
+- "Performed by" names the attending only when the instruction gives one.
+- When no procedure is planned (status Deferred or Signed off), put "(No procedure is planned.)" on a line of its own above "Procedure:".`,
+    variants: []
+  },
+  {
+    key: 'message', name: 'Team message', sort_order: 8,
+    body: `<Two to four sentences to the primary team, as one paragraph: "Hi, this is IR regarding <patient name> (MRN <MRN>)."; the plan; what we need from the team (NPO, labs to order, medications to hold or continue); when to call us back. End with "The note is in. Thank you.">`,
+    style_rules: `- Two to four sentences, one paragraph, plain text.
+- What we need from the team comes from the PLAN LINES: say them as requests, do not add any.
+- Deferred: say we are holding off and when to re-contact IR. Signed off: say so.`,
+    variants: []
+  }
+];
+const DEFAULT_BY_KEY = Object.fromEntries([...DEFAULT_TEMPLATES, ...WORKSPACE_TEMPLATES].map(t => [t.key, t]));
 const DOC_KEY_RE = /^[a-z][a-z0-9_]{1,30}$/;
 
 // ---- Prompt assembly ----
 
-function buildSystem(template, variant, { revise = false } = {}) {
+// When the IR workspace builds a note it adds one more section to the source
+// payload; this tells the model what it is.
+const CONTEXT_ADDENDUM = `
+
+FILED DATA AND PLAN: a section with that header holds what has already been filed for this patient — identity, the structured fields extracted from the sources, the current plan — plus text computed from the built-in guideline rules. Treat it as the most current statement of the plan. PLAN LINES there are the plan bullets: use them word for word, in order, and add none of your own. A PROCEDURE LIBRARY ENTRY there is stock wording: use it word for word where the template calls for it. Where FILED DATA AND PLAN and an older source disagree about the plan, the plan in FILED DATA AND PLAN stands and is not a discrepancy.`;
+
+function buildSystem(template, variant, { revise = false, context = false } = {}) {
   let s = IR_SYSTEM + `\n\nTEMPLATE — ${template.name}. Text in <angle brackets> describes what goes there and is replaced; everything else is fixed stock text to reproduce exactly. The NOTE consists of this template's lines and labels, in this order, and nothing else — no extra sections, headings or sign-offs:\n\n${template.body}`;
   if (template.style_rules && template.style_rules.trim()) {
     s += `\n\nSTYLE RULES for this document:\n${template.style_rules.trim()}`;
   }
   if (variant) s += `\n\nPROCEDURE CONTEXT — ${variant.label}${variant.focus ? ': ' + variant.focus : ''}`;
-  return s + OUTPUT_FORMAT + (revise ? REVISE_ADDENDUM : '');
+  return s + (context ? CONTEXT_ADDENDUM : '') + OUTPUT_FORMAT + (revise ? REVISE_ADDENDUM : '');
 }
 
 // Request body → ordered, non-empty source entries. Unknown slots and empty
@@ -290,10 +347,11 @@ function tokenNotes(map) {
 
 // ---- Payloads (built from REDACTED texts) ----
 
-function buildSourcePayload({ entries, texts, instruction, map }) {
+function buildSourcePayload({ entries, texts, instruction, map, context }) {
   const parts = entries.map(e => `=== ${e.header} ===\n${texts[e.id]}`);
   const empty = emptySections(entries);
   if (empty.length) parts.push(`EMPTY SECTIONS (nothing was pasted for these): ${empty.join(', ')}`);
+  if (context) parts.push(`=== FILED DATA AND PLAN ===\n${context}`);
   const notes = tokenNotes(map);
   if (notes) parts.push(notes);
   parts.push(`RESIDENT'S INSTRUCTION: ${instruction && instruction.trim() ? instruction.trim() : '(none)'}`);
@@ -504,17 +562,21 @@ function finalize({ parsed, map, allowedAttending, instructionText, entries, tex
 // deps.redact(texts)            → { texts, map, ok }   (reversible redaction)
 // deps.complete({system, message, redactionOk}) → { text, model, fallback }
 // Both are injected so the whole flow runs under test with no network.
-async function run({ template, variantKey, sources, instruction, reviseNote }, deps) {
+// `context` (IR workspace): the patient's filed data, plan and rule lines as
+// one block. It is redacted with everything else and may stand alone — a
+// patient whose plan was set by hand has no pasted source.
+async function run({ template, variantKey, sources, instruction, reviseNote, context }, deps) {
   const revise = typeof reviseNote === 'string';
   const instr = typeof instruction === 'string' ? instruction.replace(/\r\n?/g, '\n').trim().slice(0, MAX_INSTRUCTION_CHARS) : '';
   const variant = (template.variants || []).find(v => v.key === variantKey) || null;
   const entries = revise ? [] : normalizeSources(sources);
+  const ctx = !revise && typeof context === 'string' ? context.replace(/\r\n?/g, '\n').trim().slice(0, MAX_SLOT_CHARS) : '';
 
   if (revise) {
     if (!reviseNote.trim()) throw inputError('There is no note to revise.');
     if (!instr) throw inputError('Say what to change.');
   } else {
-    if (!entries.length) throw inputError('Paste at least one source.');
+    if (!entries.length && !ctx) throw inputError('Paste at least one source.');
     if (entries.reduce((n, e) => n + e.text.length, 0) > MAX_TOTAL_CHARS) throw inputError('The pasted sources are too long — trim them and try again.');
   }
 
@@ -523,13 +585,14 @@ async function run({ template, variantKey, sources, instruction, reviseNote }, d
   const texts = {};
   if (revise) texts.note = reviseNote.replace(/\r\n?/g, '\n').slice(0, MAX_NOTE_CHARS);
   for (const e of entries) texts[e.id] = e.text;
+  if (ctx) texts.context = ctx;
   texts.instruction = instr;
   const red = await deps.redact(texts);
 
-  const system = buildSystem(template, variant, { revise });
+  const system = buildSystem(template, variant, { revise, context: !!ctx });
   const message = revise
     ? buildRevisePayload({ note: red.texts.note, instruction: red.texts.instruction })
-    : buildSourcePayload({ entries, texts: red.texts, instruction: red.texts.instruction, map: red.map });
+    : buildSourcePayload({ entries, texts: red.texts, instruction: red.texts.instruction, map: red.map, context: ctx ? red.texts.context : '' });
 
   const out = await deps.complete({ system, message, redactionOk: red.ok });
 
@@ -568,7 +631,7 @@ function cleanTemplate(input, key) {
 }
 
 module.exports = {
-  SLOTS, IR_SYSTEM, DEFAULT_TEMPLATES, DEFAULT_BY_KEY, DOC_KEY_RE,
+  SLOTS, IR_SYSTEM, DEFAULT_TEMPLATES, WORKSPACE_TEMPLATES, DEFAULT_BY_KEY, DOC_KEY_RE,
   buildSystem, normalizeSources, emptySections, buildSourcePayload, buildRevisePayload,
   parseOutput, finalize, enforceAttending, mrnConflicts, tokenNotes, dateKey, hasYear,
   cleanTemplate, run

@@ -857,3 +857,95 @@ ${cases.map(c => `<div class="case" data-case="${c.id}">
     document.addEventListener('fd:page', () => { flushAll(); });
     window.addEventListener('pagehide', () => { flushAll(); });
 })();
+
+// ==================== Workbook tab ====================
+// Read-only views over what the IR side stores. Text is shown as stored —
+// tokens in place of identifiers — and patients by record number. The one
+// action here is "De-identify this patient", which cannot be undone.
+(() => {
+    'use strict';
+    const IR = window.FDIr;
+    const { $, esc, call, STATUS, sClass, tbl } = IR;
+    const host = $('irBookView');
+    const SHEETS = [['raw', 'Raw inputs'], ['patients', 'Patients'], ['plans', 'Plan history'], ['notes', 'Note versions'], ['feedback', 'Feedback'],
+        ['procs', 'Procedures'], ['templates', 'Templates'], ['reference', 'Guideline reference']];
+    let sheet = 'raw', book = null, confirming = null;
+    const when = t => new Date(t).toLocaleString(undefined, { month: '2-digit', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const mono = text => '<div class="mono" style="margin:0;max-height:90px">' + esc(text) + '</div>';
+    const pill = s => '<span class="pill ' + sClass(s) + '">' + STATUS[s] + '</span>';
+    const idCounts = c => Object.entries(c || {}).map(([k, n]) => n + ' ' + k.toLowerCase()).join(', ');
+
+    function body() {
+        const B = book;
+        if (sheet === 'raw') return tbl(['Filed', 'Record', 'Slot', 'Chars', 'Identifiers replaced', 'Stored text (de-identified)'],
+            B.raw.map(r => [esc(when(r.created_at)), esc(r.record_no), esc(r.slot), Number(r.chars).toLocaleString(), esc(idCounts(r.id_counts)), mono(r.text_redacted)]),
+            'Nothing filed yet. Every paste is stored here as the model received it.');
+        if (sheet === 'patients') return tbl(['Record', 'Consulted', 'Service', 'Procedure', 'Bleeding risk', 'Status', 'Complete', 'Scrubbed', 'Sources', 'Open items', ''],
+            B.patients.map(p => [esc(p.record_no), esc(new Date(p.created_at).toLocaleDateString()), esc(p.service), esc(p.procedure), esc(p.bleeding_risk), pill(p.status),
+                p.complete ? 'Yes' : '', p.scrubbed_in ? 'Yes' : '', p.sources, p.open_items,
+                p.deidentified ? '<span class="pill deid">De-identified</span>' : '<button class="ghost" data-deid="' + esc(p.id) + '" data-rec="' + esc(p.record_no) + '">De-identify this patient</button>']),
+            'No patients yet.') +
+            (confirming ? `<div class="banner warn" id="irDeidBox" style="margin-top:12px">
+<b>De-identify ${esc(confirming.rec)}?</b> This removes the stored name, MRN, date of birth and accession number for this patient, and the key to every identifier in their pastes, notes, Overview, chat and case log. The text stays, with tokens such as [NAME_1] where the identifiers were. Nothing else is deleted. <b>This cannot be undone.</b>
+<div class="actions" style="margin-top:10px"><label style="font-size:12.5px">Type ${esc(confirming.rec)} to confirm <input id="irDeidInput" autocomplete="off" style="width:110px;margin-left:6px"></label><button class="ghost danger" data-act="deid-go">De-identify</button><button class="ghost" data-act="deid-cancel">Cancel</button><span class="flash err" id="irDeidFlash"></span></div></div>` : '') +
+            '<p class="note-sm">Names, MRNs and phone numbers are not in this sheet. Each patient’s identifiers are kept once, encrypted, and are never sent to a model; this sheet shows the record number instead.</p>';
+        if (sheet === 'plans') return tbl(['When', 'Record', 'Status', 'Procedure', 'Procedure day', 'Changed by'],
+            B.plans.map(r => [esc(when(r.created_at)), esc(r.record_no), pill(r.status), esc(r.procedure),
+                r.day_offset === null ? '' : 'day ' + (r.day_offset >= 0 ? '+' : '') + r.day_offset, esc({ paste: 'paste', status_button: 'status button', by_hand: 'by hand' }[r.via] || r.via)]),
+            'No plan changes yet.') + '<p class="note-sm">The procedure day is counted from the day the patient was started, so no calendar date is kept here.</p>';
+        if (sheet === 'notes') return tbl(['When', 'Record', 'Document', 'Version', 'Event', 'Template', 'Lines you changed', 'Stored text (de-identified)'],
+            B.notes.map(r => [esc(when(r.created_at)), esc(r.record_no), esc(r.doc), r.version, esc(r.event === 'copied' ? 'Copied' : r.event), r.template_version ? 'v' + r.template_version : '',
+                r.lines_changed + ' of ' + r.lines_total, mono(r.text_redacted)]),
+            'No versions yet. A version is stored each time you copy a note.');
+        if (sheet === 'feedback') return tbl(['When', 'Record', 'Kind', 'Suggestion (de-identified)', 'Rating', 'Your note', 'Read'],
+            B.feedback.map(r => [esc(when(r.updated_at)), esc(r.record_no), esc({ red_flag: 'Red flag', need: 'Need', pending: 'Pending' }[r.kind] || r.kind), esc(r.suggestion_redacted),
+                r.rating === 'up' ? '👍 Useful' : r.rating === 'down' ? '👎 Not useful' : '', esc(r.note_redacted), r.read ? 'Yes' : '']),
+            'Nothing yet. Open the … on any suggested bullet in a patient’s Overview.') +
+            '<p class="note-sm">Recent ratings and notes are fed back into the prompt that writes the Overview, so bullets you keep marking “Not useful” stop appearing.</p>';
+        if (sheet === 'procs') return tbl(['Procedure', 'Short name', 'Times used', 'Bleeding risk', 'Suggested CPT', 'Source'],
+            B.procedures.map(x => [esc(x.name), esc(x.short_name), x.use_count, x.bleeding_risk || '<span class="dim">not set</span>', esc(x.suggested_cpt),
+                x.custom ? 'Added by you ' + esc(new Date(x.created_at).toLocaleDateString()) : 'Built in']), 'No procedures yet.') +
+            '<p class="note-sm">Suggestions everywhere are ordered by this count. A procedure counts as used when it is set on a patient, read from a pasted plan, or logged as a case. Procedures you added are edited under Settings › IR.</p>';
+        if (sheet === 'templates') return tbl(['Template', 'Version', 'Updated', 'Section order', 'Style rules'],
+            B.templates.map(t => ['<b>' + esc(t.name) + '</b>', 'v' + t.version + (t.history.length ? '<br><span class="dim">' + t.history.length + ' earlier kept</span>' : ''),
+                esc(t.updated_at ? new Date(t.updated_at).toLocaleDateString() : ''), mono(t.body), mono(t.style_rules || '')]), '') +
+            '<p class="note-sm">Each stored note version records the template version it was built from, so a later template change can be judged against the edits you made before and after it. Templates are edited under Settings › IR.</p>';
+        return IR.referenceHtml(B.reference, B.reference_sources, B.procedures);
+    }
+    function render() {
+        const n = { raw: book.counts.raw, notes: book.counts.notes, feedback: book.counts.feedback };
+        host.innerHTML = `<div class="head">IR workbook <span class="sub">what the backend keeps, separate from the DR data</span></div>
+<div class="sheets otabs">${SHEETS.map(([k, t]) => `<button class="otab${k === sheet ? ' active' : ''}" data-sheet="${k}">${t}${k in n ? ' (' + n[k] + ')' : ''}</button>`).join('')}</div>
+<div class="card">${body()}</div>`;
+    }
+    IR.views['ir-workbook'] = async () => { book = await call('/workbook'); render(); };
+    host.addEventListener('click', async e => {
+        const t = e.target.closest('button');
+        if (!t || t.disabled) return;
+        if (t.dataset.sheet) { sheet = t.dataset.sheet; confirming = null; return render(); }
+        if (t.dataset.deid) { confirming = { id: t.dataset.deid, rec: t.dataset.rec }; render(); $('irDeidInput').focus(); $('irDeidBox').scrollIntoView({ block: 'nearest' }); return; }
+        if (t.dataset.act === 'deid-cancel') { confirming = null; return render(); }
+        if (t.dataset.act === 'deid-go') {
+            const typed = $('irDeidInput').value.trim().toUpperCase();
+            if (typed !== confirming.rec) { $('irDeidFlash').textContent = 'Type ' + confirming.rec + ' exactly to confirm.'; return; }
+            t.disabled = true;
+            try {
+                const d = await call('/patients/' + confirming.id + '/deidentify', 'POST', { confirm: confirming.rec });
+                const id = confirming.id;
+                confirming = null;
+                // Anything on screen for this patient is now out of date
+                if (IR.sel === id) { IR.sel = null; IR.patient = null; }
+                await IR.loadPatients();
+                book = await call('/workbook');
+                render();
+                showToast(d.record_no + ' de-identified', 3000);
+                document.dispatchEvent(new CustomEvent('fd:ir-patient'));
+            } catch (err) { $('irDeidFlash').textContent = err.message; t.disabled = false; }
+        }
+    });
+    host.addEventListener('keydown', e => {
+        if (e.target.id !== 'irDeidInput') return;
+        if (e.key === 'Enter') { e.preventDefault(); host.querySelector('[data-act=deid-go]').click(); }
+        if (e.key === 'Escape') { confirming = null; render(); }
+    });
+})();

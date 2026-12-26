@@ -1169,7 +1169,8 @@ async function redactReversible(texts, reportId, opts = {}) {
       }
     } catch (e) {
       ok = false;
-      console.warn(`[redact] model pass failed — payload NOT de-identified, caller must fall back: ${e.message}`);
+      // Code only: this runs on IR pastes too, and a provider's message is not guaranteed text-free
+      console.warn(`[redact] model pass failed — payload NOT de-identified, caller must fall back: ${e.code || e.status || e.name}`);
     }
   }
   return { texts: out, map: state.map, ok };

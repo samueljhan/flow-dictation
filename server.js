@@ -10,6 +10,7 @@ const claude = require('./claude');
 const scrub = require('./scrub');
 const prelim = require('./prelim');
 const ir = require('./ir');
+const irstore = require('./irstore');
 
 const app = express();
 const PORT = process.env.PORT || 8080;
@@ -387,7 +388,7 @@ app.get('/api/settings', (req, res) => {
         providerFor(MODEL_DDX) === 'claude'
           ? 'whole-text de-identified pipeline; Anthropic web search when references requested'
           : 'Google Search grounding when references requested'),
-      entry('IR notes (consult, progress, op notes, summary)', MODEL_IR, 'whole-text de-identified pipeline; nothing stored'),
+      entry('IR workspace (File it, Overview, notes, chat)', MODEL_IR, 'whole-text de-identified pipeline; stored as tokens beside encrypted maps (IR_KEY)'),
       entry('Prelim (on-call preliminary report)', MODEL_PRELIM, 'de-identified pipeline; history redacted per-request; no web search'),
       entry('Quick Rad Question — references ON', MODEL_RADQA_GROUNDED,
         providerFor(MODEL_RADQA_GROUNDED) === 'claude'
@@ -421,7 +422,7 @@ console.log(`  proofread+fullreport=${routed(MODEL_REPORT)} — whole-text pipel
 console.log(`  chat=${routed(MODEL_CHAT)} — whole-text pipeline, history redacted per-request; Gemini fallback ${MODEL_RADQA}`);
 console.log(`  radqa: references ON → ${routed(MODEL_RADQA_GROUNDED)} + web search (Anthropic on claude, Google on gemini) · gemini fallback for free text: ${MODEL_RADQA}`);
 console.log(`  ddx=${routed(MODEL_DDX)} prelim=${routed(MODEL_PRELIM)} — prelim: section-based pipeline, history redacted per-request, no search`);
-console.log(`  ir=${routed(MODEL_IR)} — whole-text pipeline; nothing stored, ledger counts only`);
+console.log(`  ir=${routed(MODEL_IR)} — whole-text pipeline; ir_* tables hold tokens + encrypted maps (IR_KEY ${irstore.configured() ? 'set' : 'MISSING — IR workspace routes answer 503'})`);
 console.log(`  gemini fallback for pipeline-ineligible requests: ${MODEL_GEMINI_FALLBACK}`);
 console.log('========================');
 
@@ -1148,8 +1149,11 @@ async function scrubTexts(texts, reportId) {
 // de-identified. Unlike the destructive scrub (which degrades to the pattern
 // pass), callers here must fall back to Gemini: the guarantee is the point.
 // opts.extraPatterns: outbound-only pattern rules the caller opts into (IR).
+// opts.state: a redaction state to continue (scrub.newRedaction(seedMap)) —
+// the IR workspace threads one state through stored token-form text and the
+// new text of a request, so both share tokens. Default: a fresh one.
 async function redactReversible(texts, reportId, opts = {}) {
-  const state = scrub.newRedaction();
+  const state = opts.state || scrub.newRedaction();
   const out = {};
   for (const [k, v] of Object.entries(texts)) {
     out[k] = (typeof v === 'string' && v) ? scrub.patternRedact(v, state, opts.extraPatterns) : v;
@@ -1165,7 +1169,8 @@ async function redactReversible(texts, reportId, opts = {}) {
       }
     } catch (e) {
       ok = false;
-      console.warn(`[redact] model pass failed — payload NOT de-identified, caller must fall back: ${e.message}`);
+      // Code only: this runs on IR pastes too, and a provider's message is not guaranteed text-free
+      console.warn(`[redact] model pass failed — payload NOT de-identified, caller must fall back: ${e.code || e.status || e.name}`);
     }
   }
   return { texts: out, map: state.map, ok };
@@ -2230,7 +2235,10 @@ app.post('/api/assist/feedback', async (req, res) => {
 // from that one stream, server-side, token-budgeted (budgetHistory).
 // Chat text can carry pasted report content, so it has a scrub obligation:
 // the daily Cloud Scheduler job destructively scrubs every message older
-// than 14 days (per message, idempotent — scrubOldMessages below).
+// than 14 days (per message, idempotent — scrubOldMessages below) — but ONLY
+// when CHAT_SCRUB_ENABLED=true. It is off by default (2026-12): nothing on
+// the DR side is altered on a timer; the route answers {disabled:true} so the
+// existing scheduler job keeps getting a 200.
 // No endpoint returns chat text in bulk beyond the UI read; any future
 // export must scrub unscrubbed messages in memory the way
 // /api/training/impression-pairs does.
@@ -2367,6 +2375,9 @@ const CHAT_SCRUB_BATCH_CHARS = 40000;
 const CHAT_SCRUB_MAX_MESSAGES = 400;
 // Name kept from the per-chat era so the deployed variable still applies
 const CHAT_SCRUB_IDLE_DAYS = parseInt(process.env.CHAT_SCRUB_IDLE_DAYS, 10) || 14;
+// The timed scrub is OFF unless this is exactly 'true'. The function and the
+// route stay, so it can be turned back on (or run on purpose) later.
+const CHAT_SCRUB_ENABLED = String(process.env.CHAT_SCRUB_ENABLED || '').toLowerCase() === 'true';
 async function scrubOldMessages(days = CHAT_SCRUB_IDLE_DAYS, limit = CHAT_SCRUB_MAX_MESSAGES) {
   const rows = await db.many(
     `select id, content from assist_messages
@@ -2443,6 +2454,11 @@ async function schedulerAuthorized(req) {
 app.post('/api/chats/scrub-inactive', async (req, res) => {
   const via = await schedulerAuthorized(req);
   if (!via) return res.status(401).json({ error: 'Not authorized' });
+  // Off by default: no rows are read or written, and the scheduler sees a 200
+  if (!CHAT_SCRUB_ENABLED) {
+    console.log(`[scrub] message-age run skipped: CHAT_SCRUB_ENABLED is not true (via ${via})`);
+    return res.json({ via, disabled: true });
+  }
   if (!requireDb(res)) return;
   try {
     const days = Math.max(1, parseInt(req.query.days, 10) || CHAT_SCRUB_IDLE_DAYS);
@@ -2557,6 +2573,46 @@ app.put('/api/preferences', async (req, res) => {
   }
 });
 
+// ---- UI state: which side (DR | IR) and which tab on each was open last ----
+// Rides on the user_preferences row, so it follows the login across devices.
+// A deep link (#dr-draft, #ir-patients) wins over it on load — client-side.
+const UI_TABS = {
+  dr: ['assist', 'draft', 'final', 'review'],
+  ir: ['ir-patients', 'ir-list', 'ir-case-log', 'ir-workbook']
+};
+function cleanUiState(input) {
+  const v = input && typeof input === 'object' ? input : {};
+  return {
+    mode: v.mode === 'ir' ? 'ir' : 'dr',
+    dr_tab: UI_TABS.dr.includes(v.dr_tab) ? v.dr_tab : UI_TABS.dr[0],
+    ir_tab: UI_TABS.ir.includes(v.ir_tab) ? v.ir_tab : UI_TABS.ir[0]
+  };
+}
+app.get('/api/ui-state', async (req, res) => {
+  if (!requireDb(res)) return;
+  try {
+    const row = await db.one(`select ui_state from user_preferences where user_id = $1`, [PREFS_USER]);
+    // null until something has been saved: the client then keeps its default
+    res.json({ ui_state: row && row.ui_state && Object.keys(row.ui_state).length ? cleanUiState(row.ui_state) : null });
+  } catch (error) {
+    console.error('UI state load error:', error.message);
+    res.status(500).json({ error: 'Failed to load the saved view', details: error.message });
+  }
+});
+app.put('/api/ui-state', async (req, res) => {
+  if (!requireDb(res)) return;
+  try {
+    const state = cleanUiState(req.body);
+    await db.query(
+      `insert into user_preferences (user_id, ui_state) values ($1, $2::jsonb)
+       on conflict (user_id) do update set ui_state = excluded.ui_state`, [PREFS_USER, JSON.stringify(state)]);
+    res.json({ ui_state: state });
+  } catch (error) {
+    console.error('UI state save error:', error.message);
+    res.status(500).json({ error: 'Failed to save the view', details: error.message });
+  }
+});
+
 // ============ IR: interventional radiology notes ============
 // One note engine (ir.js) over template RECORDS (ir_templates, edited in
 // Settings). Source text here is identified patient information, so:
@@ -2566,21 +2622,25 @@ app.put('/api/preferences', async (req, res) => {
 //     key, guard tripped, provider error) the request goes to Gemini, which
 //     the BAA covers — and still as the redacted payload, so the restore
 //     rules (dates, attending, MRN conflicts) apply identically.
-//   - NOTHING IS STORED. No assist_messages row, no report row, no feedback
-//     row; a revision resends the current note from the client. The only
-//     writes are api_calls ledger rows (call_type 'ir_<doctype>', and the
-//     redaction pass's 'redact') — tokens, cost, latency, model. Logs carry
-//     the call label, counts, and error codes — never text, never e.message
+//   - The IR workspace (ir-routes.js, /api/ir/*) STORES its data, in ir_*
+//     tables only: token-form text beside app-encrypted maps, and one
+//     encrypted copy of each patient's identifiers (irstore.js, key IR_KEY).
+//     Nothing IR-side writes a DR table (no assist_messages, reports or
+//     feedback row), and the destructive report scrub never runs on ir_*.
+//     /api/ir/generate and /api/ir/revise below remain stateless.
+//   - api_calls ledger rows (call_type 'ir_<label>', and the redaction
+//     pass's 'redact') hold tokens, cost, latency, model. Logs carry the
+//     call label, counts, and error codes — never text, never e.message
 //     (provider error messages are not guaranteed text-free).
 const IR_EFFORT = process.env.IR_EFFORT || 'medium';
 
 let irTemplateMemo = { rows: null, loadedAt: 0 };
 function invalidateIrTemplates() { irTemplateMemo = { rows: null, loadedAt: 0 }; }
 async function getIrTemplates() {
-  if (!db.configured) return ir.DEFAULT_TEMPLATES;     // no DB: the seed, read-only
+  if (!db.configured) return [...ir.DEFAULT_TEMPLATES, ...ir.WORKSPACE_TEMPLATES];     // no DB: the seed, read-only
   if (irTemplateMemo.rows && Date.now() - irTemplateMemo.loadedAt < KNOWLEDGE_TTL_MS) return irTemplateMemo.rows;
   const rows = await db.many(
-    `select key, name, body, style_rules, variants, sort_order, updated_at from ir_templates order by sort_order, name`);
+    `select key, name, body, style_rules, variants, sort_order, updated_at, version from ir_templates order by sort_order, name`);
   irTemplateMemo = { rows, loadedAt: Date.now() };
   return rows;
 }
@@ -2625,10 +2685,18 @@ app.put('/api/ir/templates/:key', async (req, res) => {
         });
       }
     }
-    const row = await db.one(
-      `update ir_templates set name = $2, body = $3, style_rules = $4, variants = $5::jsonb, updated_at = now()
-        where key = $1 returning key, name, body, style_rules, variants, sort_order, updated_at`,
-      [key, t.name, t.body, t.style_rules, JSON.stringify(t.variants)]);
+    // Every save bumps the version and keeps the record it replaces, so a
+    // stored note version can be read against the template it was built from
+    const row = await db.tx(async client => {
+      await client.query(
+        `insert into ir_template_versions (key, version, name, body, style_rules, variants)
+         select key, version, name, body, style_rules, variants from ir_templates where key = $1
+         on conflict (key, version) do nothing`, [key]);
+      return (await client.query(
+        `update ir_templates set name = $2, body = $3, style_rules = $4, variants = $5::jsonb, updated_at = now(), version = version + 1
+          where key = $1 returning key, name, body, style_rules, variants, sort_order, updated_at, version`,
+        [key, t.name, t.body, t.style_rules, JSON.stringify(t.variants)])).rows[0];
+    });
     invalidateIrTemplates();
     res.json({ template: { ...row, has_default: !!ir.DEFAULT_BY_KEY[key] } });
   } catch (error) {
@@ -2637,10 +2705,12 @@ app.put('/api/ir/templates/:key', async (req, res) => {
   }
 });
 
-// The provider call for one IR request. `message` is ALWAYS the redacted
-// payload. Claude only when the redaction model pass succeeded; otherwise —
-// and on any Claude-side failure — Gemini (BAA) takes the same payload.
-async function irComplete({ system, message, redactionOk }, label) {
+// The provider call for every IR request (note engine, File it, Overview,
+// chat). `message` is ALWAYS the redacted payload. Claude only when the
+// redaction model pass succeeded; otherwise — and on any Claude-side failure
+// — Gemini (BAA) takes the same payload. `schema` switches Gemini to JSON
+// mode; Claude ignores it (the prompts demand JSON, the caller parses).
+async function irModelCall({ system, message, redactionOk, label, maxTokens = 8000, schema, effort = IR_EFFORT }) {
   // Belt and braces on top of the save-time check; deterministic, so the
   // cached prefix stays byte-stable
   const sys = scrub.patternScrub(system).text;
@@ -2649,7 +2719,7 @@ async function irComplete({ system, message, redactionOk }, label) {
     try {
       const timing = {};
       const text = await llmText({
-        model: MODEL_IR, label, system: sys, message, maxTokens: 8000, effort: IR_EFFORT, timing,
+        model: MODEL_IR, label, system: sys, message, maxTokens, effort, timing, schema,
         deidentified: true, redactedFullText: true
       });
       return { text, model: timing.model || MODEL_IR, fallback: false };
@@ -2663,9 +2733,12 @@ async function irComplete({ system, message, redactionOk }, label) {
   }
   const model = wantsClaude ? MODEL_GEMINI_FALLBACK : MODEL_IR;
   const timing = {};
-  const text = await llmText({ model, label, system: sys, message, maxTokens: 8000, effort: IR_EFFORT, timing });
+  const text = await llmText({ model, label, system: sys, message, maxTokens, effort, timing, schema });
   return { text, model: timing.model || model, fallback: wantsClaude };
 }
+// The one redaction every IR model call goes through (never a second scrubber)
+const irRedact = (texts, state) =>
+  redactReversible(texts, null, { extraPatterns: [scrub.YEARLESS_DATE], ...(state ? { state } : {}) });
 
 async function handleIr(req, res, revise) {
   const t0 = Date.now();
@@ -2682,8 +2755,8 @@ async function handleIr(req, res, revise) {
       instruction: body.instruction,
       ...(revise ? { reviseNote: typeof body.note === 'string' ? body.note : '' } : {})
     }, {
-      redact: texts => redactReversible(texts, null, { extraPatterns: [scrub.YEARLESS_DATE] }),
-      complete: reqd => irComplete(reqd, label)
+      redact: texts => irRedact(texts),
+      complete: reqd => irModelCall({ ...reqd, label })
     });
     res.json({ ...out, model_name: modelDisplayName(out.model), latency_ms: Date.now() - t0 });
   } catch (error) {
@@ -2699,6 +2772,10 @@ async function handleIr(req, res, revise) {
 }
 app.post('/api/ir/generate', (req, res) => handleIr(req, res, false));
 app.post('/api/ir/revise', (req, res) => handleIr(req, res, true));
+
+// The IR workspace: patients, File it, Overview, the six outputs, chat, case
+// log, workbook. Mounted after the routes above so they keep their paths.
+require('./ir-routes')(app, { db, requireDb, irRedact, irModelCall, getIrTemplates, parseModelJson, modelDisplayName });
 
 // ============ Page 2: Draft ============
 
@@ -3642,8 +3719,12 @@ app.get('/api/reports', async (req, res) => {
       const p = param('%' + escapeLike(term) + '%');
       where.push('(' + SEARCH_COLUMNS.map(c => `${c} ilike ${p}`).join(' or ') + ')');
     }
+    // ?limit=N: only the newest N (the corner chat's recent-scan dropdown).
+    // Absent or invalid → every match, as before.
+    const limit = parseInt(req.query.limit, 10);
+    const limitSql = Number.isInteger(limit) && limit > 0 ? ` limit ${param(Math.min(limit, 500))}` : '';
     const rows = await db.many(
-      `select ${columns} from reports${where.length ? ' where ' + where.join(' and ') : ''} order by created_at desc`,
+      `select ${columns} from reports${where.length ? ' where ' + where.join(' and ') : ''} order by created_at desc${limitSql}`,
       params);
 
     const reports = terms.length
@@ -5116,6 +5197,8 @@ async function ensurePreferencesSchema() {
         content text not null default '',
         updated_at timestamptz not null default now()
       )`);
+    // Last side/tab (DR | IR switch). Not updated_at-bearing: that stamp is the preferences text's.
+    await db.query(`alter table user_preferences add column if not exists ui_state jsonb not null default '{}'::jsonb`);
     await db.query(
       `insert into user_preferences (user_id, content) values ($1, $2) on conflict (user_id) do nothing`,
       [PREFS_USER, DEFAULT_PREFERENCES]);
@@ -5171,9 +5254,172 @@ async function ensureAppSettingsSchema() {
   }
 }
 
-// IR template records, seeded from ir.DEFAULT_TEMPLATES when missing (never
-// overwritten — after seeding the rows are the user's). Mirrored in
-// supabase.sql.
+// IR schema. Template records are seeded from ir.DEFAULT_TEMPLATES when
+// missing (never overwritten — after seeding the rows are the user's); the
+// workspace tables hold token-form text beside encrypted maps and one
+// encrypted copy of each patient's identifiers (see irstore.js). The
+// procedure library and the guideline reference are seeded from
+// ir-reference.json the same way. Mirrored in supabase.sql, idempotent both ways.
+const IR_WORKSPACE_DDL = [
+  `create sequence if not exists ir_record_seq`,
+  `create sequence if not exists ir_touch_seq`,
+  `create table if not exists ir_patients (
+  id uuid primary key default gen_random_uuid(),
+  record_no text unique not null,                
+  status text not null default 'pending' check (status in ('ready', 'pending', 'deferred', 'signed_off')),
+  outpatient boolean not null default false,     
+  procedure_key text,                            
+  sedation text not null default 'Moderate',
+  attending text not null default '',            
+  consented boolean not null default false,
+  complete boolean not null default false,       
+  scrubbed_in boolean not null default false,    
+  facts jsonb not null default '{}'::jsonb,      
+  overview jsonb not null default '[]'::jsonb,   
+  overview_built boolean not null default false, 
+  overview_stale boolean not null default true,  
+  ident_ct bytea, ident_iv bytea, ident_tag bytea,
+  key_version smallint not null default 1,
+  map_ct bytea, map_iv bytea, map_tag bytea,     
+  mrn_hash text,
+  name_hash text,
+  scrubbed boolean not null default false,       
+  consult_month text not null,                   
+  opened_seq bigint not null default nextval('ir_touch_seq')   
+)`,
+  `create index if not exists ir_patients_opened_idx on ir_patients (opened_seq desc)`,
+  `create index if not exists ir_patients_mrn_idx on ir_patients (mrn_hash)`,
+  `create index if not exists ir_patients_name_idx on ir_patients (name_hash)`,
+  `create table if not exists ir_inputs (
+  id bigint generated always as identity primary key,
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  slot text not null,                            
+  text_redacted text not null,
+  map_ct bytea, map_iv bytea, map_tag bytea,
+  id_counts jsonb not null default '{}'::jsonb,  
+  chars int not null,
+  month text not null                            
+)`,
+  `create index if not exists ir_inputs_patient_idx on ir_inputs (patient_id, id desc)`,
+  `create table if not exists ir_plan_events (
+  id bigint generated always as identity primary key,
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  status text not null,
+  procedure_key text,
+  day_offset int,                                
+  via text not null,                             
+  month text not null,                           
+  at_ct bytea, at_iv bytea, at_tag bytea         
+)`,
+  `create index if not exists ir_plan_events_patient_idx on ir_plan_events (patient_id, id desc)`,
+  `alter table ir_templates add column if not exists version int not null default 1`,
+  `create table if not exists ir_template_versions (
+  key text not null references ir_templates(key) on delete cascade,
+  version int not null,
+  name text not null default '',
+  body text not null,
+  style_rules text not null default '',
+  variants jsonb not null default '[]'::jsonb,
+  saved_at timestamptz not null default now(),
+  primary key (key, version)
+)`,
+  `create table if not exists ir_note_drafts (
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  doc_key text not null,                         
+  text_redacted text not null,
+  generated_redacted text not null default '',   
+  to_confirm jsonb not null default '[]'::jsonb, 
+  map_ct bytea, map_iv bytea, map_tag bytea,
+  edited boolean not null default false,
+  stale boolean not null default false,          
+  template_version int,
+  model text,
+  primary key (patient_id, doc_key)
+)`,
+  `create table if not exists ir_note_versions (
+  id bigint generated always as identity primary key,
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  doc_key text not null,
+  version int not null,
+  event text not null,                           
+  template_version int,
+  text_redacted text not null,
+  map_ct bytea, map_iv bytea, map_tag bytea,
+  lines_changed int not null default 0,          
+  lines_total int not null default 0,
+  month text not null,                           
+  unique (patient_id, doc_key, version)
+)`,
+  `create table if not exists ir_procedures (
+  key text primary key,
+  name text not null,
+  short_name text not null,
+  bleeding_risk text check (bleeding_risk in ('low', 'high')),   
+  suggested_cpt text not null default '',
+  default_sedation text not null default 'Moderate',
+  abx jsonb not null default '{}'::jsonb,        
+  consent jsonb not null default '{}'::jsonb,    
+  brief_op jsonb not null default '{}'::jsonb,   
+  custom boolean not null default false,
+  use_count int not null default 0,
+  created_at timestamptz not null default now()
+)`,
+  `create index if not exists ir_procedures_use_idx on ir_procedures (use_count desc, short_name)`,
+  `create table if not exists ir_reference (
+  key text primary key,                          
+  source text not null,                          
+  body jsonb not null,
+  verified_at date,                              
+  updated_at timestamptz not null default now()
+)`,
+  `create table if not exists ir_overview_notes (
+  id bigint generated always as identity primary key,
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  text_redacted text not null,
+  map_ct bytea, map_iv bytea, map_tag bytea,
+  sort_order int not null default 0
+)`,
+  `create index if not exists ir_overview_notes_patient_idx on ir_overview_notes (patient_id, sort_order, id)`,
+  `create table if not exists ir_overview_feedback (
+  id bigint generated always as identity primary key,
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  kind text not null,                            
+  suggestion_redacted text not null,
+  suggestion_hash text not null,                 
+  rating text check (rating in ('up', 'down')),
+  note_redacted text not null default '',        
+  read boolean not null default false,           
+  map_ct bytea, map_iv bytea, map_tag bytea,
+  month text not null,                           
+  touched bigint not null default nextval('ir_touch_seq'),   
+  unique (patient_id, suggestion_hash)
+)`,
+  `create table if not exists ir_case_log (
+  id bigint generated always as identity primary key,
+  patient_id uuid references ir_patients(id) on delete set null,
+  case_month text not null,                      
+  procedure_key text,
+  procedure_name text not null,
+  cpt text not null default '',
+  attending text not null default '',
+  role text not null default 'First assistant',
+  site text not null default '',
+  patient_type text not null default 'Adult',
+  source text not null default 'manual',         
+  went text not null default '',                 
+  learned text not null default '',              
+  map_ct bytea, map_iv bytea, map_tag bytea,
+  unique (patient_id)
+)`,
+  `create table if not exists ir_chat_messages (
+  id bigint generated always as identity primary key,
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  role text not null check (role in ('user', 'assistant')),
+  content_redacted text not null,
+  map_ct bytea, map_iv bytea, map_tag bytea
+)`,
+  `create index if not exists ir_chat_patient_idx on ir_chat_messages (patient_id, id)`
+];
 async function ensureIrSchema() {
   if (!db.configured) return;
   try {
@@ -5187,12 +5433,29 @@ async function ensureIrSchema() {
         sort_order int not null default 100,
         updated_at timestamptz not null default now()
       )`);
-    for (const t of ir.DEFAULT_TEMPLATES) {
+    for (const statement of IR_WORKSPACE_DDL) await db.query(statement);
+    for (const t of [...ir.DEFAULT_TEMPLATES, ...ir.WORKSPACE_TEMPLATES]) {
       await db.query(
         `insert into ir_templates (key, name, body, style_rules, variants, sort_order)
          values ($1, $2, $3, $4, $5::jsonb, $6) on conflict (key) do nothing`,
         [t.key, t.name, t.body, t.style_rules, JSON.stringify(t.variants || []), t.sort_order]);
     }
+    const seed = require('./ir-reference.json');
+    for (const key of ['bleeding', 'antibiotics', 'fasting']) {
+      const { source, ...body } = seed[key];
+      await db.query(
+        `insert into ir_reference (key, source, body) values ($1, $2, $3::jsonb) on conflict (key) do nothing`,
+        [key, source, JSON.stringify(body)]);
+    }
+    for (const p of seed.procedures) {
+      await db.query(
+        `insert into ir_procedures (key, name, short_name, bleeding_risk, suggested_cpt, default_sedation, abx, consent, brief_op)
+         values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb) on conflict (key) do nothing`,
+        [p.key, p.name, p.short_name, p.bleeding_risk, p.suggested_cpt, p.default_sedation,
+         JSON.stringify(p.abx || {}), JSON.stringify(p.consent || {}),
+         JSON.stringify({ findings: p.brief_op_findings || '', post_plan: p.post_procedure_plan || [], recontact_for: p.recontact_for || '' })]);
+    }
+    if (!irstore.configured()) console.warn('[ir] IR_KEY is missing or not 32 bytes of base64 — the IR workspace routes answer 503 until it is set');
   } catch (e) {
     console.error('IR schema ensure failed:', e.message);
   }
@@ -5208,14 +5471,27 @@ app.use((err, req, res, next) => {
   res.status(status).json({ error: status === 413 ? 'Request too large' : status < 500 ? 'Bad request' : 'Server error' });
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`🏥 Flow Dictation running on port ${PORT}`);
-  console.log(`✨ Models: ${MODEL_REPORT} (reports), ${MODEL_REVIEW} (review, de-identified pipeline) — full routing table above`);
-  console.log(`🗄️  Database: ${db.configured ? db.describe() : 'NOT CONFIGURED'}`);
-  ensureTelemetrySchema().then(ensureChatSchema);   // chats touch assist_feedback, ensured first
-  ensurePreferencesSchema();
-  ensureIrSchema();
-  ensureReportColumns();
-  ensureAppSettingsSchema().then(loadAuthOverrides);
-  backfillActiveShift();
-});
+// Every idempotent startup migration. Resolves when all have settled (each
+// logs its own failure and never rejects).
+function ensureSchemas() {
+  return Promise.all([
+    ensureTelemetrySchema().then(ensureChatSchema),   // chats touch assist_feedback, ensured first
+    ensurePreferencesSchema(),
+    ensureIrSchema(),
+    ensureReportColumns(),
+    ensureAppSettingsSchema().then(loadAuthOverrides),
+    backfillActiveShift()
+  ]);
+}
+
+// Under test (FD_TEST=1) the harness owns the listener and awaits the
+// migrations itself; everywhere else requiring or running this file serves.
+module.exports = { app, ensureSchemas };
+if (process.env.FD_TEST !== '1') {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`🏥 Flow Dictation running on port ${PORT}`);
+    console.log(`✨ Models: ${MODEL_REPORT} (reports), ${MODEL_REVIEW} (review, de-identified pipeline) — full routing table above`);
+    console.log(`🗄️  Database: ${db.configured ? db.describe() : 'NOT CONFIGURED'}`);
+    ensureSchemas();
+  });
+}

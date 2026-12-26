@@ -1,0 +1,356 @@
+{
+  "note": "Starting values taken from the demo. Verify every entry against the cited paper before clinical use.",
+  "bleeding": {
+    "source": "SIR consensus guidelines for periprocedural management of thrombotic and bleeding risk, Part II (Patel et al., J Vasc Interv Radiol 2019;30:1168)",
+    "low": {
+      "inr": 3,
+      "inrText": "2.0 to 3.0 or less",
+      "plt": 20,
+      "labs": "Screening labs not routinely recommended",
+      "meds": "Do not withhold"
+    },
+    "high": {
+      "inr": 1.5,
+      "inrMax": 1.8,
+      "inrText": "1.5 to 1.8 or less",
+      "plt": 50,
+      "labs": "PT/INR and CBC routinely recommended"
+    },
+    "low_risk_examples": "Tunneled venous catheters and ports (placement and removal), dialysis access work, tube exchanges, non-tunneled chest tube, IVC filter placement and simple removal, paracentesis, thoracentesis, peripheral nerve blocks, diagnostic arteriography with a sheath under 6 F",
+    "high_risk_examples": "Gastrostomy placement, new nephrostomy and other urinary tract interventions, biliary interventions including cholecystostomy, mesenteric, pelvic and aortic arterial interventions, solid organ biopsy and ablation, deep abscess drainage, TIPS, portal vein interventions",
+    "holds_before_high_risk": {
+      "heparin drip": {
+        "hold": "4 to 6 hours",
+        "restart": "6 to 8 hours after"
+      },
+      "SQ heparin": {
+        "hold": "6 hours",
+        "restart": "6 to 8 hours after"
+      },
+      "prophylactic enoxaparin": {
+        "hold": "1 dose",
+        "restart": "12 hours after"
+      },
+      "therapeutic enoxaparin": {
+        "hold": "2 doses or 24 hours",
+        "restart": "12 hours after"
+      },
+      "apixaban": {
+        "hold": "4 doses (6 doses if CrCl under 50)",
+        "restart": "24 hours after"
+      },
+      "rivaroxaban": {
+        "hold": "2 doses (3 doses if CrCl 15 to 30)",
+        "restart": "24 hours after"
+      },
+      "dabigatran": {
+        "hold": "4 doses (6 to 8 doses if CrCl under 50)",
+        "restart": "24 hours after"
+      },
+      "warfarin": {
+        "hold": "5 days (goal INR 1.8 or less)",
+        "restart": "Next day"
+      },
+      "clopidogrel": {
+        "hold": "5 days",
+        "restart": "6 hours after (75 mg dose)"
+      },
+      "ticagrelor": {
+        "hold": "5 days",
+        "restart": "Next day"
+      },
+      "prasugrel": {
+        "hold": "7 days",
+        "restart": "Next day"
+      },
+      "aspirin": {
+        "hold": "3 to 5 days",
+        "restart": "Next day"
+      }
+    }
+  },
+  "antibiotics": {
+    "source": "SIR practice parameter update, adult and pediatric antibiotic prophylaxis during vascular and IR procedures (Chehab et al., J Vasc Interv Radiol 2018;29:1483)",
+    "timing": "IV dose within 1 hour before the procedure. Repeat if 2 hours have passed.",
+    "note": "Per-procedure entries are under procedures[].abx. k: yes = routine, no = not routine, cond = depends on the patient, na = not addressed."
+  },
+  "fasting": {
+    "source": "ASA practice guidelines for preoperative fasting (Anesthesiology 2017;126:376). SIR has no fasting standard of its own.",
+    "summary": "Clear liquids until 2 hours before, light meal until 6 hours before, fatty meal or meat until 8 hours before",
+    "rows": [
+      [
+        "Clear liquids",
+        "2 hours"
+      ],
+      [
+        "Light meal, nonhuman milk",
+        "6 hours"
+      ],
+      [
+        "Fried or fatty food, meat",
+        "8 hours or more"
+      ],
+      [
+        "Local anesthetic only",
+        "No fasting needed"
+      ]
+    ]
+  },
+  "procedures": [
+    {
+      "key": "hd_cath",
+      "name": "Right IJ tunneled hemodialysis catheter placement",
+      "short_name": "R IJ tunneled HD catheter",
+      "bleeding_risk": "low",
+      "suggested_cpt": "36558, 76937, 77001",
+      "default_sedation": "Moderate",
+      "abx": {
+        "k": "yes",
+        "agent": "cefazolin 1 to 2 g IV",
+        "note": "Recommended for tunneled dialysis catheters. Vancomycin if penicillin-allergic."
+      },
+      "consent": {
+        "proc": "Tunneled hemodialysis catheter placement with image guidance",
+        "purpose": "Place a catheter in a large vein for dialysis",
+        "benefit": "Allow dialysis to clean the blood and remove extra fluid",
+        "chance": "Good",
+        "risks": "Bleeding, infection, damage to nerves, vessels, tissues, collapsed lung, blood clot, catheter may clog or move and need to be replaced",
+        "options": "Do nothing, temporary dialysis catheter"
+      },
+      "brief_op_findings": "Right IJ tunneled hemodialysis catheter placed without complication. Tip position ***. Both lumens flush and aspirate easily. Heparin locked.",
+      "post_procedure_plan": [
+        "Catheter is ready for use.",
+        "Keep dressing clean and dry."
+      ],
+      "recontact_for": "an urgent need for dialysis, for a temporary catheter"
+    },
+    {
+      "key": "gtube",
+      "name": "Percutaneous gastrostomy tube placement with image guidance",
+      "short_name": "G tube",
+      "bleeding_risk": "high",
+      "suggested_cpt": "49440",
+      "default_sedation": "Moderate",
+      "abx": {
+        "k": "yes",
+        "agent": "cefazolin 1 to 2 g IV",
+        "note": "Recommended. Clindamycin if penicillin-allergic."
+      },
+      "consent": {
+        "proc": "Percutaneous gastrostomy tube placement with image guidance",
+        "purpose": "Place a feeding tube through the skin into the stomach",
+        "benefit": "Provide nutrition, fluids, and medications",
+        "chance": "Good",
+        "risks": "Bleeding, infection, damage to nerves, vessels, tissues, damage to bowel or liver, leakage around the tube, tube may clog or move and need to be replaced",
+        "options": "Do nothing, nasogastric feeding tube, surgical feeding tube"
+      },
+      "brief_op_findings": "Gastrostomy tube placed without complication. Intragastric position confirmed with contrast. ***",
+      "post_procedure_plan": [
+        "Tube to gravity bag for 24 hours.",
+        "Flush with 30 mL of water before and after each use once cleared."
+      ],
+      "recontact_for": "a change in goals of care or clinical status"
+    },
+    {
+      "key": "pcn_new",
+      "name": "Left percutaneous nephrostomy tube placement",
+      "short_name": "L PCN placement",
+      "bleeding_risk": "high",
+      "suggested_cpt": "50432",
+      "default_sedation": "Moderate",
+      "abx": {
+        "k": "yes",
+        "agent": "ceftriaxone 1 to 2 g IV",
+        "note": "Recommended, and required if the system is infected."
+      },
+      "consent": {
+        "proc": "Left percutaneous nephrostomy tube placement with image guidance",
+        "purpose": "Place a tube through the skin into the left kidney to drain urine",
+        "benefit": "Relieve the blockage, protect kidney function, treat infection",
+        "chance": "Good",
+        "risks": "Bleeding, infection, damage to kidney or nearby organs, vessels, nerves, tube may move or clog and need to be replaced",
+        "options": "Do nothing, ureteral stent"
+      },
+      "brief_op_findings": "Left nephrostomy tube placed without complication. Position confirmed with contrast. ***",
+      "post_procedure_plan": [
+        "Tube to gravity drainage. Record output.",
+        "Routine exchange in 3 months."
+      ],
+      "recontact_for": "decreased output, fever, or worsening flank pain"
+    },
+    {
+      "key": "pcn_ex",
+      "name": "Left percutaneous nephrostomy tube exchange",
+      "short_name": "L PCN exchange",
+      "bleeding_risk": "low",
+      "suggested_cpt": "50435",
+      "default_sedation": "Moderate",
+      "abx": {
+        "k": "cond",
+        "agent": "ceftriaxone 1 to 2 g IV",
+        "note": "Not routine. Give for higher-risk patients (ureteral stent, ureteroileal anastomosis, indwelling urinary catheter) or an occluded tube."
+      },
+      "consent": {
+        "proc": "Left percutaneous nephrostomy tube check and exchange",
+        "purpose": "Check and replace the tube that drains urine from the left kidney",
+        "benefit": "Keep the kidney draining, protect kidney function",
+        "chance": "Good",
+        "risks": "Bleeding, infection, damage to kidney or nearby organs, vessels, nerves, tube may move or clog and need to be replaced",
+        "options": "Do nothing, leave current tube in place"
+      },
+      "brief_op_findings": "Left nephrostomy tube exchanged over a wire without complication. New tube position confirmed with contrast. ***",
+      "post_procedure_plan": [
+        "Tube to gravity drainage.",
+        "Routine exchange in 3 months."
+      ],
+      "recontact_for": "decreased output, fever, worsening flank pain, or further dislodgement"
+    },
+    {
+      "key": "port",
+      "name": "Right chest port placement",
+      "short_name": "R chest port",
+      "bleeding_risk": "low",
+      "suggested_cpt": "36561, 76937, 77001",
+      "default_sedation": "Moderate",
+      "abx": {
+        "k": "no",
+        "agent": "cefazolin 1 to 2 g IV",
+        "note": "Not routinely recommended. Operator choice."
+      },
+      "consent": {
+        "proc": "Chest port placement with image guidance",
+        "purpose": "Place a small device under the skin of the chest that connects to a large vein",
+        "benefit": "Reliable access for chemotherapy and blood draws",
+        "chance": "Good",
+        "risks": "Bleeding, infection, damage to nerves, vessels, tissues, collapsed lung, blood clot, port may clog or move and need to be replaced",
+        "options": "Do nothing, PICC line, peripheral IV"
+      },
+      "brief_op_findings": "Right chest port placed without complication. Port flushed and aspirated easily. Heparin locked.",
+      "post_procedure_plan": [
+        "OK to use.",
+        "Keep dressing clean and dry for 48 hours.",
+        "OK to shower after 48 hours. No soaking for 2 weeks."
+      ],
+      "recontact_for": "a change in the treatment plan"
+    },
+    {
+      "key": "angio",
+      "name": "Mesenteric angiography with possible embolization",
+      "short_name": "mesenteric angio/embolization",
+      "bleeding_risk": "high",
+      "suggested_cpt": "37244, 36245",
+      "default_sedation": "Moderate",
+      "abx": {
+        "k": "no",
+        "agent": "",
+        "note": "Not for average-risk patients."
+      },
+      "consent": {
+        "proc": "Mesenteric angiography with possible embolization",
+        "purpose": "Look at the blood vessels of the bowel and block the vessel that is bleeding",
+        "benefit": "Stop the bleeding",
+        "chance": "Good",
+        "risks": "Bleeding, infection, damage to nerves, vessels, tissues, injury to the bowel from reduced blood flow, kidney injury or allergic reaction from contrast dye, need for repeat procedure",
+        "options": "Do nothing, colonoscopy, surgery"
+      },
+      "brief_op_findings": "***",
+      "post_procedure_plan": [
+        "Bed rest with the access leg straight for *** hours.",
+        "Trend hemoglobin."
+      ],
+      "recontact_for": "hemodynamic instability, recurrent large-volume bleeding, or a drop in hemoglobin"
+    },
+    {
+      "key": "chole",
+      "name": "Percutaneous cholecystostomy tube placement with image guidance",
+      "short_name": "chole tube",
+      "bleeding_risk": "high",
+      "suggested_cpt": "47490",
+      "default_sedation": "Moderate",
+      "abx": {
+        "k": "cond",
+        "agent": "ceftriaxone 1 g IV",
+        "note": "Recommended if not already on antibiotics. Ceftriaxone 1 g IV is one listed option."
+      },
+      "consent": {
+        "proc": "Percutaneous cholecystostomy tube placement with image guidance",
+        "purpose": "Place a drainage tube into the gallbladder through the skin",
+        "benefit": "Drain the infected gallbladder, treat infection, relieve pain",
+        "chance": "Good",
+        "risks": "Bleeding, infection, damage to nerves, vessels, tissues, damage to liver, bowel, or lung, bile leak, tube may clog or move and need to be replaced",
+        "options": "Do nothing, antibiotics alone, surgery"
+      },
+      "brief_op_findings": "Cholecystostomy tube placed without complication. *** mL of bile aspirated and sent for culture.",
+      "post_procedure_plan": [
+        "Tube to gravity drainage. Record output.",
+        "Flush with 10 mL of saline twice daily."
+      ],
+      "recontact_for": "clinical worsening despite antibiotics"
+    },
+    {
+      "key": "chest_tube",
+      "name": "Image-guided left chest tube placement",
+      "short_name": "image-guided L chest tube",
+      "bleeding_risk": "low",
+      "suggested_cpt": "32557",
+      "default_sedation": "Local only",
+      "abx": {
+        "k": "na",
+        "agent": "",
+        "note": "Not addressed in the SIR document."
+      },
+      "consent": {
+        "proc": "Image-guided chest tube placement",
+        "purpose": "Drain fluid or air from around the lung",
+        "benefit": "Help the lung re-expand, ease breathing, test the fluid",
+        "chance": "Good",
+        "risks": "Bleeding, infection, damage to lung or nearby organs, vessels, nerves, collapsed lung, need for repeat chest tube",
+        "options": "Do nothing, repeat imaging, surgery"
+      },
+      "brief_op_findings": "Left chest tube placed without complication. *** mL of fluid drained and sent for studies.",
+      "post_procedure_plan": [
+        "Tube to water seal or suction per primary team.",
+        "Chest X-ray after placement."
+      ],
+      "recontact_for": "worsening respiratory status"
+    }
+  ],
+  "templates": [
+    {
+      "key": "consult",
+      "name": "Consult note",
+      "section_order": "VIR Consult / Reason For Referral / CC / HPI ending in the IR ask / ROS / Physical Exam (General, HEENT, Heart, Lungs, Abdomen, Extremities) / Labs / Imaging / Assessment / Plan bullets / sedation block only when a procedure is planned / Case was discussed with Dr.",
+      "style_rules": "Unknowns as ***. Any time has a date. Plan lines short."
+    },
+    {
+      "key": "progress",
+      "name": "Progress note",
+      "section_order": "VIR Progress Note / Subjective / Objective (vitals, Gen, HEENT, CV, Lung, Abd) / Labs / Assessment and Plan / Discussed with Dr.",
+      "style_rules": "Brief. Assessment and plan together."
+    },
+    {
+      "key": "blurb",
+      "name": "Brief summary",
+      "section_order": "Last, First MRN (location), age and sex w/ history. Labs with dates. Blood thinners. Plan.",
+      "style_rules": "One paragraph. MRN right after the name for pasting into Epic."
+    },
+    {
+      "key": "consent",
+      "name": "Consent",
+      "section_order": "Procedure / Purpose / Benefit / Chance of meeting goal(s) / Performed by / Other risks / Other options / Limitations / Signature / Relationship / Number I called / Witness",
+      "style_rules": "Keep it broad. Plain-language risks. Same wording when a consent is remade."
+    },
+    {
+      "key": "briefop",
+      "name": "Brief op note",
+      "section_order": "VIR BRIEF OP NOTE / Procedure date / Procedure name / Pre- and post-procedure diagnosis / Trainee(s) / Attending(s) / Complication(s) / EBL / Specimen / Findings / Plan",
+      "style_rules": "Official procedure name."
+    },
+    {
+      "key": "message",
+      "name": "Team message",
+      "section_order": "Who we are, the plan, what we need from the team, when to call back.",
+      "style_rules": "Two to four sentences."
+    }
+  ]
+}

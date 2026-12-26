@@ -374,8 +374,12 @@ alter table reports add column if not exists cleared_at timestamptz;
 -- ensureTelemetrySchema() in server.js; idempotent both ways.
 -- ============================================================
 
--- Scrub state is per message now (the daily job scrubs any message older than
--- 14 days with scrubbed_at null). referenced_report_id on a message records
+-- Scrub state is per message. The message-age scrub (any message older than
+-- CHAT_SCRUB_IDLE_DAYS with scrubbed_at null) is OFF unless the server runs
+-- with CHAT_SCRUB_ENABLED=true (2026-12): by default nothing on the DR side is
+-- rewritten on a timer, and POST /api/chats/scrub-inactive answers
+-- {disabled:true}. Messages scrubbed before the switch stay as they are.
+-- referenced_report_id on a message records
 -- which report was in context for that exchange — history, so no FK; the
 -- live attachment on the chat row follows the report (set null on delete).
 alter table assist_messages add column if not exists scrubbed_at timestamptz;
@@ -425,6 +429,9 @@ create table if not exists user_preferences (
   updated_at timestamptz not null default now()
 );
 alter table user_preferences enable row level security;
+-- DR | IR switch (2026-12): the side and the tab on each side that were open
+-- last, {mode, dr_tab, ir_tab}. Follows the login; a deep link wins on load.
+alter table user_preferences add column if not exists ui_state jsonb not null default '{}'::jsonb;
 insert into user_preferences (user_id, content) values ('default',
 '- When editing or reviewing report text, show changes in the context of the full passage, not isolated snippets.
 - Never number impression items (PowerScribe paste drops numbering).
@@ -434,10 +441,11 @@ insert into user_preferences (user_id, content) values ('default',
 on conflict (user_id) do nothing;
 
 -- ============================================================
--- IR notes (2026-12). Template records only — IR source text and
--- generated notes are NEVER stored (no table exists for them by
--- design). Seeded by ensureIrSchema() in server.js from
--- ir.DEFAULT_TEMPLATES; rows are user-edited from Settings after that.
+-- IR note templates (2026-12). One record per document type. Seeded by
+-- ensureIrSchema() in server.js from ir.DEFAULT_TEMPLATES; rows are
+-- user-edited from Settings after that. Each save bumps `version` and
+-- copies the previous record to ir_template_versions (below). IR source
+-- text, notes, plans and chat ARE stored — see "IR workspace storage".
 -- variants: [{key, label, focus}] — the progress note's procedure picker.
 -- ============================================================
 create table if not exists ir_templates (
@@ -450,3 +458,232 @@ create table if not exists ir_templates (
   updated_at timestamptz not null default now()
 );
 alter table ir_templates enable row level security;
+
+-- ============================================================
+-- IR workspace storage (2026-12). Everything in the IR workspace is stored;
+-- there is no flag and no automatic purge. Mirrored by ensureIrSchema() in
+-- server.js, idempotent both ways.
+--
+--   1. IR and DR data never share a table. Everything here is ir_*; the DR
+--      tables (reports, assist_*, review_events, …) are untouched.
+--   2. ir_patients holds ONE raw copy of the identifiers, encrypted by the
+--      app (AES-256-GCM, key from env IR_KEY): ident_ct / ident_iv /
+--      ident_tag hold {name:{last,first}, mrn, dob, sex, accession}.
+--      key_version covers rotation; nothing is prefixed to the ciphertext.
+--   3. Every free-text column (*_redacted, facts, overview, went, learned)
+--      holds TOKEN-FORM text exactly as the request-time redaction produced
+--      it ([NAME_1], [DATE_2], …), and the row carries the token → original
+--      map it needs, encrypted the same way (map_ct / map_iv / map_tag).
+--      Display = decrypt the map and restore. A map that is gone or cannot
+--      be decrypted means the tokens are shown as they are.
+--   4. mrn_hash / name_hash are HMAC-SHA256(IR_KEY, normalized value), so a
+--      pasted MRN finds its patient without decrypting any row.
+--   5. "De-identify this patient" nulls ident_*, the hashes and every map_*
+--      on that patient's rows and sets scrubbed = true. Irreversible, manual.
+--      The destructive report scrub (patternScrub + model pass) never runs
+--      on these tables.
+--   6. Dates. No patient table holds a full date or timestamp in plaintext:
+--      at most a month ('2026-12') for sorting and the Workbook. The consult
+--      date sits in the identifier blob; a case date and each row's
+--      timestamp sit in that row's encrypted blob beside the map
+--      ({m: map, at, date}); a plan event has its own at_ct/at_iv/at_tag.
+--      Dates inside stored text are tokens like any identifier. Order within
+--      a month comes from identity ids and the ir_touch_seq counter.
+--      De-identifying a patient removes these with the maps: the month stays.
+-- ============================================================
+create sequence if not exists ir_record_seq;
+create sequence if not exists ir_touch_seq;        -- orders 'most recently opened / rated' without a timestamp
+
+create table if not exists ir_patients (
+  id uuid primary key default gen_random_uuid(),
+  record_no text unique not null,                -- 'IR-0001', shown in the workbook instead of a name
+  status text not null default 'pending' check (status in ('ready', 'pending', 'deferred', 'signed_off')),
+  outpatient boolean not null default false,     -- signed off with an outpatient plan
+  procedure_key text,                            -- ir_procedures.key
+  sedation text not null default 'Moderate',
+  attending text not null default '',            -- staff last name, not patient data
+  consented boolean not null default false,
+  complete boolean not null default false,       -- "Procedure complete"
+  scrubbed_in boolean not null default false,    -- "I scrubbed in"
+  facts jsonb not null default '{}'::jsonb,      -- filed fields + plan date/comment, token form
+  overview jsonb not null default '[]'::jsonb,   -- suggested bullets [{kind, text, hash}], token form
+  overview_built boolean not null default false, -- the bullets have been written at least once
+  overview_stale boolean not null default true,  -- filed data or plan changed since the bullets were written
+  ident_ct bytea, ident_iv bytea, ident_tag bytea,
+  key_version smallint not null default 1,
+  map_ct bytea, map_iv bytea, map_tag bytea,     -- this patient's cumulative token map
+  mrn_hash text,
+  name_hash text,
+  scrubbed boolean not null default false,       -- de-identified: ident and maps are gone
+  consult_month text not null,                   -- 'YYYY-MM'; the consult date itself is in the identifier blob
+  opened_seq bigint not null default nextval('ir_touch_seq')   -- bumped when opened; orders the chat's patient dropdown
+);
+create index if not exists ir_patients_opened_idx on ir_patients (opened_seq desc);
+create index if not exists ir_patients_mrn_idx on ir_patients (mrn_hash);
+create index if not exists ir_patients_name_idx on ir_patients (name_hash);
+
+-- Every paste, as the model received it (token form).
+create table if not exists ir_inputs (
+  id bigint generated always as identity primary key,
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  slot text not null,                            -- hp | progress | labs | imaging | prior_ir | exam | other (ir.SLOTS keys)
+  text_redacted text not null,
+  map_ct bytea, map_iv bytea, map_tag bytea,
+  id_counts jsonb not null default '{}'::jsonb,  -- counts by token type only, never matched text
+  chars int not null,
+  month text not null                            -- 'YYYY-MM'; the filing time is in the encrypted blob
+);
+create index if not exists ir_inputs_patient_idx on ir_inputs (patient_id, id desc);
+
+-- Status / procedure / date changes over time.
+create table if not exists ir_plan_events (
+  id bigint generated always as identity primary key,
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  status text not null,
+  procedure_key text,
+  day_offset int,                                -- procedure day relative to the day the patient was started, not a calendar date
+  via text not null,                             -- paste | status_button | by_hand
+  month text not null,                           -- 'YYYY-MM'
+  at_ct bytea, at_iv bytea, at_tag bytea         -- when it changed, encrypted
+);
+create index if not exists ir_plan_events_patient_idx on ir_plan_events (patient_id, id desc);
+
+-- Template history. ir_templates stays the live row; each save copies the
+-- previous body here so a note version can point at the template it used.
+alter table ir_templates add column if not exists version int not null default 1;
+create table if not exists ir_template_versions (
+  key text not null references ir_templates(key) on delete cascade,
+  version int not null,
+  name text not null default '',
+  body text not null,
+  style_rules text not null default '',
+  variants jsonb not null default '[]'::jsonb,
+  saved_at timestamptz not null default now(),
+  primary key (key, version)
+);
+
+-- The current text of each output per patient: what the model built, and the
+-- resident's edits on top of it (kept until they choose to rebuild).
+create table if not exists ir_note_drafts (
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  doc_key text not null,                         -- consult | progress | blurb | consent | brief_op | message
+  text_redacted text not null,
+  generated_redacted text not null default '',   -- as built, before any edit
+  to_confirm jsonb not null default '[]'::jsonb, -- token form
+  map_ct bytea, map_iv bytea, map_tag bytea,
+  edited boolean not null default false,
+  stale boolean not null default false,          -- filed data or plan changed since it was built
+  template_version int,
+  model text,
+  primary key (patient_id, doc_key)
+);
+
+-- Every note that was copied, in token form.
+create table if not exists ir_note_versions (
+  id bigint generated always as identity primary key,
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  doc_key text not null,
+  version int not null,
+  event text not null,                           -- copied
+  template_version int,
+  text_redacted text not null,
+  map_ct bytea, map_iv bytea, map_tag bytea,
+  lines_changed int not null default 0,          -- lines the resident edited before copying
+  lines_total int not null default 0,
+  month text not null,                           -- 'YYYY-MM'; the copy time is in the encrypted blob
+  unique (patient_id, doc_key, version)
+);
+
+-- Procedure library. Built-in rows are seeded from ir-reference.json;
+-- custom rows are added from the type-ahead. use_count orders suggestions.
+create table if not exists ir_procedures (
+  key text primary key,
+  name text not null,
+  short_name text not null,
+  bleeding_risk text check (bleeding_risk in ('low', 'high')),   -- null until set for a custom procedure
+  suggested_cpt text not null default '',
+  default_sedation text not null default 'Moderate',
+  abx jsonb not null default '{}'::jsonb,        -- {k: yes|no|cond|na, agent, note}
+  consent jsonb not null default '{}'::jsonb,    -- {proc, purpose, benefit, chance, risks, options}
+  brief_op jsonb not null default '{}'::jsonb,   -- {findings, post_plan[], recontact_for}
+  custom boolean not null default false,
+  use_count int not null default 0,
+  created_at timestamptz not null default now()
+);
+create index if not exists ir_procedures_use_idx on ir_procedures (use_count desc, short_name);
+
+-- Guideline reference, read-only in the UI. One row per table of rules.
+create table if not exists ir_reference (
+  key text primary key,                          -- bleeding | antibiotics | fasting
+  source text not null,                          -- citation
+  body jsonb not null,
+  verified_at date,                              -- set by hand once checked against the paper
+  updated_at timestamptz not null default now()
+);
+
+-- Overview: the resident's own bullets, and feedback on suggested bullets.
+create table if not exists ir_overview_notes (
+  id bigint generated always as identity primary key,
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  text_redacted text not null,
+  map_ct bytea, map_iv bytea, map_tag bytea,
+  sort_order int not null default 0
+);
+create index if not exists ir_overview_notes_patient_idx on ir_overview_notes (patient_id, sort_order, id);
+
+create table if not exists ir_overview_feedback (
+  id bigint generated always as identity primary key,
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  kind text not null,                            -- red_flag | need | pending
+  suggestion_redacted text not null,
+  suggestion_hash text not null,                 -- so the same bullet keeps its feedback across regenerations
+  rating text check (rating in ('up', 'down')),
+  note_redacted text not null default '',        -- stored, never changes the bullet
+  read boolean not null default false,           -- "Mark read" hides the bullet
+  map_ct bytea, map_iv bytea, map_tag bytea,
+  month text not null,                           -- 'YYYY-MM' of the last change; its time is in the encrypted blob
+  touched bigint not null default nextval('ir_touch_seq'),   -- newest feedback first
+  unique (patient_id, suggestion_hash)
+);
+
+-- Case log. patient_id is null for cases added by hand.
+create table if not exists ir_case_log (
+  id bigint generated always as identity primary key,
+  patient_id uuid references ir_patients(id) on delete set null,
+  case_month text not null,                      -- 'YYYY-MM'; the case date itself is in the encrypted blob
+  procedure_key text,
+  procedure_name text not null,
+  cpt text not null default '',
+  attending text not null default '',
+  role text not null default 'First assistant',
+  site text not null default '',
+  patient_type text not null default 'Adult',
+  source text not null default 'manual',         -- manual | from_patient
+  went text not null default '',                 -- "How the case went", token form
+  learned text not null default '',              -- "What I learned", token form
+  map_ct bytea, map_iv bytea, map_tag bytea,
+  unique (patient_id)
+);
+
+-- IR chat, one thread per patient. Separate from assist_chats/assist_messages.
+create table if not exists ir_chat_messages (
+  id bigint generated always as identity primary key,
+  patient_id uuid not null references ir_patients(id) on delete cascade,
+  role text not null check (role in ('user', 'assistant')),
+  content_redacted text not null,
+  map_ct bytea, map_iv bytea, map_tag bytea
+);
+create index if not exists ir_chat_patient_idx on ir_chat_messages (patient_id, id);
+
+alter table ir_patients enable row level security;
+alter table ir_inputs enable row level security;
+alter table ir_plan_events enable row level security;
+alter table ir_template_versions enable row level security;
+alter table ir_note_drafts enable row level security;
+alter table ir_note_versions enable row level security;
+alter table ir_procedures enable row level security;
+alter table ir_reference enable row level security;
+alter table ir_overview_notes enable row level security;
+alter table ir_overview_feedback enable row level security;
+alter table ir_case_log enable row level security;
+alter table ir_chat_messages enable row level security;

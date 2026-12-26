@@ -1,0 +1,1188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flow Dictation IR workflow demo</title>
+<meta name="claude:search" content="Demo of an interventional radiology workspace for a dictation app, with a switch between diagnostic and interventional modes. Paste any chart text into one box and it is de-identified, sorted and filed to the right patient. Consult note, progress note, list blurb, consent, brief op note and team message rebuild from the plan. Statuses are ready, pending, deferred and signed off. Checking a case as complete and scrubbed adds it to a case log with reflections. A workbook view shows stored inputs, note versions, templates and the built-in guideline reference. All patients are fictional.">
+<style>
+/* Layout idea: Flow Dictation shell. Full-height dark app, header bar with tabs right, patient rail left, two working columns. */
+:root{color-scheme:dark;--bg:#1a1a1a;--bar:#1f1f1f;--card:#222222;--field:#2a2a2a;--line:#333333;--line2:#404040;--text:#e0e0e0;--muted:#909090;--dim:#707070;--amber:#e0a832;--ok:#5fb98a;--bad:#d9706a;--info:#7aa7d9;
+--sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Oxygen,Ubuntu,Cantarell,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#4a4a4a transparent}
+html,body{height:100%;margin:0}
+body{font-family:var(--sans);background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased;font-size:14px;line-height:1.45}
+button{font-family:inherit;color:inherit}
+textarea,input,select{font-family:inherit;background:var(--field);color:var(--text);border:1px solid var(--line2);border-radius:8px;padding:8px 10px;font-size:13px;min-width:0}
+textarea:focus,input:focus,select:focus{outline:none;border-color:#606060}
+:focus-visible{outline:2px solid #8ab4f8;outline-offset:1px}
+::placeholder{color:var(--dim)}
+[hidden]{display:none!important}
+.primary{background:#e0e0e0;color:#1a1a1a;border:none;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer}
+.primary:hover{background:#fff}
+.ghost{background:none;border:1px solid var(--line2);border-radius:8px;padding:7px 12px;font-size:12.5px;color:#c8c8c8;cursor:pointer}
+.ghost:hover{background:var(--field);color:#fff}
+.head{font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--muted);text-transform:uppercase;display:flex;align-items:baseline;gap:10px}
+.head .sub{font-weight:400;letter-spacing:0;text-transform:none;color:var(--dim);font-size:12px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="app">
+
+<style>
+.app{height:100%;display:flex;flex-direction:column}
+.header{background:var(--bar);border-bottom:1px solid var(--line);padding:0 24px;display:flex;align-items:stretch;gap:18px;flex-shrink:0;flex-wrap:wrap}
+.header h1{font-size:18px;font-weight:600;letter-spacing:-.01em;margin:0;padding:14px 0;display:flex;align-items:center;white-space:nowrap}
+.mode{display:flex;align-self:center;border:1px solid var(--line2);border-radius:8px;overflow:hidden}
+.mode button{background:none;border:none;padding:6px 14px;font-size:12.5px;font-weight:700;letter-spacing:.04em;color:var(--muted);cursor:pointer}
+.mode button.on{background:#e0e0e0;color:#1a1a1a}
+.badge{align-self:center;font-size:11px;font-weight:600;color:var(--amber);border:1px solid #5a4a20;border-radius:999px;padding:2px 9px}
+.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;margin-left:auto}
+.tabs::-webkit-scrollbar{display:none}
+.tab{background:transparent;border:none;cursor:pointer;color:var(--muted);font-size:13px;font-weight:600;padding:14px 16px;white-space:nowrap;border-bottom:2px solid transparent}
+.tab:hover{color:#d0d0d0}
+.tab.active{color:#fff;border-bottom-color:#e0e0e0}
+.tab[disabled]{cursor:default;opacity:.55}
+</style>
+<header class="header">
+  <h1>Flow Dictation</h1>
+  <div class="mode" role="group" aria-label="Specialty"><button data-mode="dr">DR</button><button data-mode="ir">IR</button></div>
+  <span class="badge">demo · fictional patients · demo date 12/26/2026</span>
+  <nav class="tabs" id="tabs" aria-label="Views"></nav>
+</header>
+
+<style>
+.page{flex:1;min-height:0;display:none}
+.page.active{display:flex}
+.rail{width:250px;flex-shrink:0;border-right:1px solid var(--line);background:#1c1c1c;overflow-y:auto;padding:14px 12px;display:flex;flex-direction:column;gap:8px}
+.pt{display:flex;flex-direction:column;gap:3px;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 11px;cursor:pointer;border-left:4px solid #555}
+.pt:hover{border-color:#4a4a4a}
+.pt.sel{background:#2b2b2b;border-color:#6a6a6a}
+.pt .nm{font-weight:600;font-size:13.5px}
+.pt .pr{font-size:12px;color:var(--muted)}
+.pt .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:2px}
+.s-ready{border-left-color:var(--ok)!important}.s-pending{border-left-color:var(--amber)!important}.s-deferred{border-left-color:var(--bad)!important}.s-signedoff{border-left-color:#8a8a8a!important}
+.pill{font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;border-radius:999px;padding:2px 8px;border:1px solid var(--line2);color:#b0b0b0;white-space:nowrap}
+.pill.ready{color:var(--ok);border-color:#2f5a45}.pill.pending{color:var(--amber);border-color:#5a4a20}.pill.deferred{color:var(--bad);border-color:#5f3330}.pill.done{color:#1a1a1a;background:var(--ok);border-color:var(--ok)}
+.count{font-size:11px;color:var(--amber)}.count.red{color:var(--bad)}
+.oi{display:flex;align-items:flex-start;gap:10px;font-size:13px;line-height:1.4;padding:3px 0}
+.oi .ot{flex:1;min-width:0}
+.oi.sum{color:#e8e8e8;padding-bottom:6px}
+.oi.off .ot{opacity:.4}
+.oi .ref{font-size:10.5px;color:var(--dim);white-space:nowrap;margin-top:2px}
+.og{border-top:1px solid #2c2c2c;padding-top:7px;margin-top:5px}
+.og h3{font-size:10.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;margin:0 0 2px;color:var(--muted)}
+.og.red h3{color:var(--bad)}.og.need h3{color:var(--amber)}.og.pend h3{color:var(--info)}
+.okline{font-size:12px;color:var(--dim);margin:8px 0 0;border-top:1px solid #2c2c2c;padding-top:8px}
+.oblurb{font-size:13px;line-height:1.5;color:#e0e0e0;margin:0 0 8px}
+.ob{list-style:none;margin:0 0 4px;padding:0}
+.ob li{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:1.4;padding:2px 0}
+.ob li::before{content:"•";color:var(--dim);flex-shrink:0}
+.ob li.red::before{color:var(--bad)}
+.ob li.off .ot{opacity:.4;text-decoration:line-through}
+.ob .ot{flex:1;min-width:0}
+.ob input{flex:1;background:none;border:1px solid transparent;border-radius:6px;padding:2px 6px;margin-left:-6px;font-size:13px;color:var(--text)}
+.ob input:hover{border-color:var(--line)}
+.ob input:focus{border-color:var(--line2);background:#1c1c1c}
+.ob .more{background:none;border:none;color:var(--muted);font-size:16px;line-height:18px;letter-spacing:1px;padding:0 6px;border-radius:6px;cursor:pointer;opacity:0;flex-shrink:0}
+.ob li:hover .more,.ob li.has .more,.ob .more:focus-visible{opacity:1}
+.ob .more:hover{background:var(--field);color:#fff}
+@media (hover:none){.ob .more{opacity:1}}
+.ob .mark{font-size:11px;color:var(--muted);flex-shrink:0;margin-top:1px}
+.ob li.fb{flex-direction:column;align-items:stretch;gap:6px;background:#1c1c1c;border:1px solid var(--line);border-radius:8px;padding:8px;margin:2px 0 6px 14px}
+.ob li.fb::before{content:none}
+.fbrow{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.fbrow .sp{flex:1}
+.fbrow button{background:var(--field);border:1px solid var(--line2);border-radius:7px;padding:4px 9px;font-size:12px;color:#c8c8c8;cursor:pointer}
+.fbrow button:hover{color:#fff}
+.fbrow button.on{background:#e0e0e0;color:#1a1a1a;border-color:#e0e0e0}
+.ob li.fb input{margin:0;border-color:var(--line2);background:var(--field);padding:6px 8px}
+.ob .x{background:none;border:none;color:var(--dim);font-size:15px;line-height:1;cursor:pointer;padding:0 6px}
+.ob .x:hover{color:#fff}
+.rate{display:flex;gap:2px;flex-shrink:0}
+.rate button{background:none;border:1px solid transparent;border-radius:6px;padding:0 4px;font-size:12px;line-height:20px;cursor:pointer;filter:grayscale(1);opacity:.35}
+.rate button:hover{opacity:.9}
+.rate button.on{filter:none;opacity:1;border-color:var(--line2);background:var(--field)}
+.work{flex:1;min-width:0;overflow-y:auto;padding:18px 22px 28px}
+.cols{max-width:1400px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:22px;align-items:start}
+.col{display:flex;flex-direction:column;gap:12px;min-width:0}
+.card{border:1px solid var(--line);border-radius:10px;background:var(--card);padding:12px}
+.card>.head{margin-bottom:10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:9px}
+.grid label{font-size:11.5px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+.grid .wide{grid-column:1/-1}
+.stack{display:flex;flex-direction:column;gap:9px}
+#paste{width:100%;min-height:120px;resize:vertical;font-size:13px;line-height:1.5;background:#1c1c1c}
+.samples{display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--dim)}
+.link{background:none;border:none;padding:0;color:#b8b8b8;font-size:12px;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.link:hover{color:#fff}
+.filed{border-top:1px solid #2c2c2c;padding-top:10px;font-size:12.5px;color:#c8c8c8}
+.filed b{color:#fff;font-weight:600}
+.filed ul{margin:6px 0 0;padding-left:18px;color:#b8b8b8}
+.filed details{margin-top:8px}
+.filed summary{cursor:pointer;color:var(--muted);font-size:12px}
+.mono{font-family:var(--mono);font-size:11.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word;background:#1c1c1c;border:1px solid var(--line);border-radius:8px;padding:9px;margin-top:6px;color:#b8b8b8;max-height:200px;overflow:auto}
+.seg{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.seg button{background:var(--field);border:1px solid var(--line2);border-radius:8px;padding:8px 6px;font-size:12.5px;font-weight:600;color:#b0b0b0;cursor:pointer}
+.seg button:hover{color:#fff}
+.seg button.on.ready{background:var(--ok);border-color:var(--ok);color:#10261b}
+.seg button.on.pending{background:var(--amber);border-color:var(--amber);color:#2a1f05}
+.seg button.on.deferred{background:var(--bad);border-color:var(--bad);color:#2a0d0b}
+.seg button.on.signedoff{background:#8a8a8a;border-color:#8a8a8a;color:#151515}
+.combo{position:relative;font-size:11.5px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+.clist{position:absolute;top:100%;left:0;right:0;margin-top:4px;max-height:232px;overflow-y:auto;background:#262626;border:1px solid var(--line2);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.55);z-index:15;padding:4px}
+.sug{display:flex;width:100%;align-items:center;justify-content:space-between;gap:12px;text-align:left;background:none;border:none;border-radius:7px;padding:7px 9px;cursor:pointer;color:#d8d8d8;font-size:13px}
+.sug:hover,.sug.hi{background:#363636}
+.sug span{min-width:0}
+.sug b{font-weight:600;display:block}
+.sug i{font-style:normal;font-size:11.5px;color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sug em{font-style:normal;font-size:11px;color:var(--dim);white-space:nowrap}
+.sug.add b{color:var(--amber)}
+.sug.none{cursor:default;color:var(--dim)}
+.planline{font-size:13px;color:#d0d0d0;margin:10px 0 0}
+.checks{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:10px}
+.checks label{display:flex;align-items:center;gap:7px;color:#d0d0d0;font-size:13px;cursor:pointer}
+.checks input,.items input[type=checkbox]{padding:0;accent-color:#e0e0e0;width:15px;height:15px;flex-shrink:0}
+details.card>summary,details.sub>summary{cursor:pointer;list-style:none}
+details.card>summary::-webkit-details-marker,details.sub>summary::-webkit-details-marker{display:none}
+.chev{color:var(--dim);font-size:10px;display:inline-block;transition:transform .15s}
+details[open]>summary .chev{transform:rotate(90deg)}
+details.card[open]>summary{margin-bottom:10px}
+details.sub{margin-top:10px;border-top:1px solid #2c2c2c;padding-top:10px}
+details.sub[open]>summary{margin-bottom:9px}
+details.sub>summary{font-size:12px;color:var(--muted)}
+.kv{display:grid;grid-template-columns:120px 1fr;gap:5px 12px;font-size:12.5px;margin:0}
+.kv dt{color:var(--muted)}.kv dd{margin:0;color:#d0d0d0}
+.src{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;padding:6px 0;border-top:1px solid #2c2c2c;color:#c8c8c8}
+.src span:last-child{color:var(--dim);white-space:nowrap}
+.note-sm{font-size:12px;color:var(--dim);line-height:1.5;margin:8px 0 0}
+.items{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px}
+.items li{display:flex;gap:9px;align-items:flex-start;font-size:13px;line-height:1.4}
+.items li>span:nth-child(2),.items li>label{flex:1}
+.dot{width:9px;height:9px;border-radius:50%;margin-top:5px;flex-shrink:0;background:#666}
+.dot.ok{background:var(--ok)}.dot.todo{background:var(--amber)}.dot.warn{background:var(--bad)}.dot.info{background:var(--info)}
+.items .d{color:var(--muted);font-size:12px;display:block}
+.items .ref{font-size:10.5px;color:var(--dim);white-space:nowrap;margin-top:2px}
+.items li.done{opacity:.45;text-decoration:line-through}
+.items input[type=checkbox]{margin-top:2px}
+.tag{font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--bad);margin-right:6px}
+.otabs{display:flex;gap:4px;flex-wrap:wrap}
+.otab{background:none;border:1px solid transparent;border-radius:7px;padding:6px 10px;font-size:12.5px;font-weight:600;color:var(--muted);cursor:pointer}
+.otab:hover{color:#d0d0d0}
+.otab.active{background:var(--field);border-color:var(--line2);color:#fff}
+#outText{width:100%;min-height:520px;resize:vertical;font-size:13px;line-height:1.5;background:#1c1c1c;white-space:pre-wrap}
+.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.actions .sp{flex:1}
+.flash{font-size:12px;color:var(--ok)}
+.stale{font-size:12px;color:var(--amber);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+@media (max-width:1000px){.cols{grid-template-columns:1fr}#outText{min-height:320px}}
+@media (max-width:760px){.page.active{flex-direction:column}.rail{width:auto;flex-direction:row;overflow-x:auto;border-right:none;border-bottom:1px solid var(--line);padding:10px 12px}.pt{min-width:190px}.work{padding:14px 14px 24px}.header{padding:0 14px}.seg{grid-template-columns:repeat(2,1fr)}}
+</style>
+<section class="page" id="page-patients">
+  <aside class="rail" id="rail" aria-label="Patients"></aside>
+  <div class="work">
+    <div class="cols">
+      <div class="col">
+        <div class="card stack">
+          <div class="head">Paste <span class="sub">notes, labs, imaging, list rows, or your plan in a sentence</span></div>
+          <textarea id="paste" spellcheck="false" aria-label="Paste chart text or type the plan" placeholder="Paste anything here. A new MRN starts a new patient, a known MRN goes to that patient, and text with no MRN goes to the patient you have open."></textarea>
+          <div class="actions">
+            <button class="primary" data-act="file">File it</button>
+            <span class="samples">Try: <button class="link" data-sample="consult">new consult</button> <button class="link" data-sample="labs">labs</button> <button class="link" data-sample="plan">plan</button></span>
+            <span class="sp"></span><span class="flash" id="flash0" role="status"></span>
+          </div>
+          <div class="filed" id="filed" hidden></div>
+        </div>
+        <div id="planCard"></div>
+        <div class="card" id="overview"></div>
+      </div>
+      <div class="col">
+        <div class="card">
+          <div class="head">Outputs <span class="sub">click to view, double-click to copy</span></div>
+          <div class="otabs" id="otabs" role="tablist"></div>
+        </div>
+        <div class="card stack">
+          <div class="stale" id="stale" hidden><span>You edited this text. Newly filed data is not applied to it.</span><button class="ghost" data-act="regen">Discard edits and rebuild</button></div>
+          <textarea id="outText" spellcheck="false" aria-label="Generated text"></textarea>
+          <div class="actions">
+            <span class="flash" id="flash" role="status"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+.wide-page{flex:1;overflow-y:auto;padding:18px 22px 28px}
+.inner{max-width:1200px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:9px 10px;border-bottom:1px solid #2c2c2c;vertical-align:top}
+td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+td.stripe{width:6px;padding:0}
+td.stripe.s-ready{background:var(--ok)}td.stripe.s-pending{background:var(--amber)}td.stripe.s-deferred{background:var(--bad)}td.stripe.s-signedoff{background:#8a8a8a}
+td.dim,span.dim{color:var(--dim)}
+.blurb{color:#cfcfcf;line-height:1.5;min-width:320px}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.case{border:1px solid var(--line);border-radius:10px;background:var(--card);padding:12px;display:flex;flex-direction:column;gap:10px}
+.case .top{display:flex;gap:8px 16px;flex-wrap:wrap;align-items:center;font-size:13px}
+.case .top b{font-weight:600}
+.case .meta{color:var(--muted);font-size:12.5px}
+.case .refl{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.case .refl label{font-size:11.5px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+.case textarea{min-height:64px;resize:vertical;background:#1c1c1c}
+.sheets{display:flex;gap:4px;flex-wrap:wrap}
+.h2{font-size:13px;font-weight:600;color:#d0d0d0;margin:14px 0 6px}
+.h2:first-child{margin-top:0}
+.src-line{font-size:12px;color:var(--dim);margin:0 0 8px}
+.dr{max-width:640px;margin:60px auto 0;text-align:left}
+.dr h2{font-size:18px;font-weight:600;margin:0 0 10px}
+.dr p{color:#b8b8b8;margin:0 0 12px}
+@media (max-width:760px){.case .refl{grid-template-columns:1fr}}
+</style>
+<section class="page" id="page-list"><div class="wide-page"><div class="inner" id="listView"></div></div></section>
+<section class="page" id="page-case-log"><div class="wide-page"><div class="inner" id="caseView"></div></div></section>
+<section class="page" id="page-workbook"><div class="wide-page"><div class="inner" id="bookView"></div></div></section>
+<style>
+.assist{flex:1;min-height:0;display:flex;flex-direction:column;max-width:760px;width:100%;margin:0 auto;padding:18px 22px 22px;gap:10px}
+#assistLog{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:14px}
+#assistChips{display:flex;flex-wrap:wrap;gap:6px 14px}
+.assist .cform{padding:0;border:none}
+.assist .cform textarea{height:52px}
+</style>
+<section class="page" id="page-dr-assist"><div class="assist">
+  <div class="actions"><div class="head">Assist <span class="sub">the chat bubble on Draft, Final and Review shows this same conversation</span></div><span class="sp"></span><select id="assistRef" aria-label="Referenced report"></select></div>
+  <div id="assistLog" aria-live="polite"></div>
+  <div id="assistChips"></div>
+  <div class="cform"><textarea id="assistIn" aria-label="Question" placeholder="Ask a question"></textarea><button class="primary" id="assistSend">Send</button></div>
+</div></section>
+<section class="page" id="page-dr"><div class="wide-page"><div class="dr">
+  <h2><span id="drName">Draft</span> tab</h2>
+  <p>Your existing page stays here unchanged. This demo builds only the IR side and the chat.</p>
+  <p>The bubble in the corner is the Assist conversation in a smaller box, so you can ask a question without leaving this page. It is hidden on the Assist tab itself.</p>
+  <p>The DR and IR switch in the header swaps the whole tab set. Sign-in, the de-identification step, the model connection and your settings are shared. Templates, stored data and the case log are separate for each side.</p>
+</div></div></section>
+
+<style>
+#chatFab{position:fixed;right:22px;bottom:22px;width:52px;height:52px;border-radius:50%;border:none;background:#e0e0e0;color:#1a1a1a;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.5);display:grid;place-items:center;z-index:20}
+#chatFab:hover{background:#fff}
+#chatPanel{position:fixed;right:22px;bottom:86px;width:370px;max-width:calc(100vw - 28px);height:min(520px,calc(100vh - 150px));background:var(--card);border:1px solid var(--line2);border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,.6);display:flex;flex-direction:column;z-index:20;overflow:hidden}
+.chead{display:flex;align-items:center;gap:10px;padding:11px 12px 11px 14px;border-bottom:1px solid var(--line);background:var(--bar)}
+.chead div{flex:1;min-width:0}
+.chead b{display:block;font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chead span{font-size:11.5px;color:var(--muted)}
+.chead select{display:block;width:100%;font-size:13px;font-weight:600;padding:5px 8px;margin-bottom:4px}
+.chead button{background:none;border:none;color:var(--muted);font-size:18px;line-height:1;cursor:pointer;padding:4px 6px}
+#chatLog{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
+.cempty{font-size:12.5px;color:var(--dim);line-height:1.5}
+.cmsg{max-width:88%;padding:8px 11px;border-radius:12px;font-size:13px;line-height:1.45;white-space:pre-wrap;word-break:break-word}
+.cmsg.user{align-self:flex-end;background:#e0e0e0;color:#1a1a1a;border-bottom-right-radius:4px}
+.cmsg.bot{align-self:flex-start;background:var(--field);border:1px solid var(--line);border-bottom-left-radius:4px}
+#chatChips{display:flex;flex-wrap:wrap;gap:6px 12px;padding:0 12px 10px}
+.cform{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line)}
+.cform textarea{flex:1;resize:none;height:38px;background:#1c1c1c}
+@media (max-width:760px){#chatFab{right:14px;bottom:14px}#chatPanel{right:14px;bottom:76px}}
+</style>
+<button id="chatFab" aria-label="Open the chat" aria-expanded="false" hidden><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg></button>
+<section id="chatPanel" aria-label="Patient assistant" hidden>
+  <div class="chead"><div><select id="chatPt" aria-label="Patient or report for this chat"></select><span id="chatSub"></span></div><button id="chatClose" aria-label="Close">×</button></div>
+  <div id="chatLog" aria-live="polite"></div>
+  <div id="chatChips"></div>
+  <div class="cform"><textarea id="chatIn" aria-label="Question" placeholder="Ask a question"></textarea><button class="primary" id="chatSend">Send</button></div>
+</section>
+</div>
+
+<script>
+const TODAY = '12/26/2026';
+const SIG = 'Samuel Jaehyun Han, MD\nVascular and Interventional Radiology';
+const el = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const v = x => (x === 0 || x) ? String(x) : '***';
+const parseD = s => { const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(s || '').trim()); return m ? new Date(+m[3], +m[1] - 1, +m[2]) : null; };
+const fmtD = d => `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}/${d.getFullYear()}`;
+const addDays = (s, n) => { const d = parseD(s); d.setDate(d.getDate() + n); return fmtD(d); };
+const dayDiff = (a, b) => { const x = parseD(a), y = parseD(b); return x && y ? Math.round((y - x) / 864e5) : null; };
+const lc = s => s ? s.charAt(0).toLowerCase() + s.slice(1) : s;
+const stamp = () => { const d = new Date(); return `${TODAY} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const dot = s => /[.!?]$/.test(s) ? s : s + '.';
+const firstSent = s => s.split(/(?<=[a-z0-9)]{2}\.)\s+(?=[A-Z])/)[0];
+const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/* ---------- Built-in guideline reference (read-only) ---------- */
+const GL = {
+  bleed: { ref: 'SIR 2019', src: 'SIR consensus guidelines for periprocedural management of thrombotic and bleeding risk, Part II (Patel et al., J Vasc Interv Radiol 2019;30:1168)',
+    low: { inr: 3.0, inrText: '2.0 to 3.0 or less', plt: 20, labs: 'Screening labs not routinely recommended', meds: 'Do not withhold' },
+    high: { inr: 1.5, inrMax: 1.8, inrText: '1.5 to 1.8 or less', plt: 50, labs: 'PT/INR and CBC routinely recommended' },
+    lowEx: 'Tunneled venous catheters and ports (placement and removal), dialysis access work, tube exchanges, non-tunneled chest tube, IVC filter placement and simple removal, paracentesis, thoracentesis, peripheral nerve blocks, diagnostic arteriography with a sheath under 6 F',
+    highEx: 'Gastrostomy placement, new nephrostomy and other urinary tract interventions, biliary interventions including cholecystostomy, mesenteric, pelvic and aortic arterial interventions, solid organ biopsy and ablation, deep abscess drainage, TIPS, portal vein interventions',
+    holds: {
+      'heparin drip': { hold: '4 to 6 hours', restart: '6 to 8 hours after' },
+      'SQ heparin': { hold: '6 hours', restart: '6 to 8 hours after' },
+      'prophylactic enoxaparin': { hold: '1 dose', restart: '12 hours after' },
+      'therapeutic enoxaparin': { hold: '2 doses or 24 hours', restart: '12 hours after' },
+      'apixaban': { hold: '4 doses (6 doses if CrCl under 50)', restart: '24 hours after' },
+      'rivaroxaban': { hold: '2 doses (3 doses if CrCl 15 to 30)', restart: '24 hours after' },
+      'dabigatran': { hold: '4 doses (6 to 8 doses if CrCl under 50)', restart: '24 hours after' },
+      'warfarin': { hold: '5 days (goal INR 1.8 or less)', restart: 'Next day' },
+      'clopidogrel': { hold: '5 days', restart: '6 hours after (75 mg dose)' },
+      'ticagrelor': { hold: '5 days', restart: 'Next day' },
+      'prasugrel': { hold: '7 days', restart: 'Next day' },
+      'aspirin': { hold: '3 to 5 days', restart: 'Next day' }
+    } },
+  abx: { ref: 'SIR 2018', src: 'SIR practice parameter update, adult and pediatric antibiotic prophylaxis during vascular and IR procedures (Chehab et al., J Vasc Interv Radiol 2018;29:1483)', timing: 'IV dose within 1 hour before the procedure. Repeat if 2 hours have passed.' },
+  npo: { ref: 'ASA 2017', src: 'ASA practice guidelines for preoperative fasting (Anesthesiology 2017;126:376). SIR has no fasting standard of its own.', text: 'Clear liquids until 2 hours before, light meal until 6 hours before, fatty meal or meat until 8 hours before', rows: [['Clear liquids', '2 hours'], ['Light meal, nonhuman milk', '6 hours'], ['Fried or fatty food, meat', '8 hours or more'], ['Local anesthetic only', 'No fasting needed']] }
+};
+
+const PROCS = {
+  hd_cath: { name: 'Right IJ tunneled hemodialysis catheter placement', short: 'R IJ tunneled HD catheter', risk: 'low', cpt: '36558, 76937, 77001', sed: 'Moderate',
+    abx: { k: 'yes', agent: 'cefazolin 1 to 2 g IV', note: 'Recommended for tunneled dialysis catheters. Vancomycin if penicillin-allergic.' },
+    c: { proc: 'Tunneled hemodialysis catheter placement with image guidance', purpose: 'Place a catheter in a large vein for dialysis', benefit: 'Allow dialysis to clean the blood and remove extra fluid', chance: 'Good', risks: 'Bleeding, infection, damage to nerves, vessels, tissues, collapsed lung, blood clot, catheter may clog or move and need to be replaced', options: 'Do nothing, temporary dialysis catheter' },
+    findings: 'Right IJ tunneled hemodialysis catheter placed without complication. Tip position ***. Both lumens flush and aspirate easily. Heparin locked.', post: ['Catheter is ready for use.', 'Keep dressing clean and dry.'], recontact: 'an urgent need for dialysis, for a temporary catheter' },
+  gtube: { name: 'Percutaneous gastrostomy tube placement with image guidance', short: 'G tube', risk: 'high', cpt: '49440', sed: 'Moderate',
+    abx: { k: 'yes', agent: 'cefazolin 1 to 2 g IV', note: 'Recommended. Clindamycin if penicillin-allergic.' },
+    c: { proc: 'Percutaneous gastrostomy tube placement with image guidance', purpose: 'Place a feeding tube through the skin into the stomach', benefit: 'Provide nutrition, fluids, and medications', chance: 'Good', risks: 'Bleeding, infection, damage to nerves, vessels, tissues, damage to bowel or liver, leakage around the tube, tube may clog or move and need to be replaced', options: 'Do nothing, nasogastric feeding tube, surgical feeding tube' },
+    findings: 'Gastrostomy tube placed without complication. Intragastric position confirmed with contrast. ***', post: ['Tube to gravity bag for 24 hours.', 'Flush with 30 mL of water before and after each use once cleared.'], recontact: 'a change in goals of care or clinical status' },
+  pcn_new: { name: 'Left percutaneous nephrostomy tube placement', short: 'L PCN placement', risk: 'high', cpt: '50432', sed: 'Moderate',
+    abx: { k: 'yes', agent: 'ceftriaxone 1 to 2 g IV', note: 'Recommended, and required if the system is infected.' },
+    c: { proc: 'Left percutaneous nephrostomy tube placement with image guidance', purpose: 'Place a tube through the skin into the left kidney to drain urine', benefit: 'Relieve the blockage, protect kidney function, treat infection', chance: 'Good', risks: 'Bleeding, infection, damage to kidney or nearby organs, vessels, nerves, tube may move or clog and need to be replaced', options: 'Do nothing, ureteral stent' },
+    findings: 'Left nephrostomy tube placed without complication. Position confirmed with contrast. ***', post: ['Tube to gravity drainage. Record output.', 'Routine exchange in 3 months.'], recontact: 'decreased output, fever, or worsening flank pain' },
+  pcn_ex: { name: 'Left percutaneous nephrostomy tube exchange', short: 'L PCN exchange', risk: 'low', cpt: '50435', sed: 'Moderate',
+    abx: { k: 'cond', agent: 'ceftriaxone 1 to 2 g IV', note: 'Not routine. Give for higher-risk patients (ureteral stent, ureteroileal anastomosis, indwelling urinary catheter) or an occluded tube.' },
+    c: { proc: 'Left percutaneous nephrostomy tube check and exchange', purpose: 'Check and replace the tube that drains urine from the left kidney', benefit: 'Keep the kidney draining, protect kidney function', chance: 'Good', risks: 'Bleeding, infection, damage to kidney or nearby organs, vessels, nerves, tube may move or clog and need to be replaced', options: 'Do nothing, leave current tube in place' },
+    findings: 'Left nephrostomy tube exchanged over a wire without complication. New tube position confirmed with contrast. ***', post: ['Tube to gravity drainage.', 'Routine exchange in 3 months.'], recontact: 'decreased output, fever, worsening flank pain, or further dislodgement' },
+  port: { name: 'Right chest port placement', short: 'R chest port', risk: 'low', cpt: '36561, 76937, 77001', sed: 'Moderate',
+    abx: { k: 'no', agent: 'cefazolin 1 to 2 g IV', note: 'Not routinely recommended. Operator choice.' },
+    c: { proc: 'Chest port placement with image guidance', purpose: 'Place a small device under the skin of the chest that connects to a large vein', benefit: 'Reliable access for chemotherapy and blood draws', chance: 'Good', risks: 'Bleeding, infection, damage to nerves, vessels, tissues, collapsed lung, blood clot, port may clog or move and need to be replaced', options: 'Do nothing, PICC line, peripheral IV' },
+    findings: 'Right chest port placed without complication. Port flushed and aspirated easily. Heparin locked.', post: ['OK to use.', 'Keep dressing clean and dry for 48 hours.', 'OK to shower after 48 hours. No soaking for 2 weeks.'], recontact: 'a change in the treatment plan' },
+  angio: { name: 'Mesenteric angiography with possible embolization', short: 'mesenteric angio/embolization', risk: 'high', cpt: '37244, 36245', sed: 'Moderate',
+    abx: { k: 'no', agent: '', note: 'Not for average-risk patients.' },
+    c: { proc: 'Mesenteric angiography with possible embolization', purpose: 'Look at the blood vessels of the bowel and block the vessel that is bleeding', benefit: 'Stop the bleeding', chance: 'Good', risks: 'Bleeding, infection, damage to nerves, vessels, tissues, injury to the bowel from reduced blood flow, kidney injury or allergic reaction from contrast dye, need for repeat procedure', options: 'Do nothing, colonoscopy, surgery' },
+    findings: '***', post: ['Bed rest with the access leg straight for *** hours.', 'Trend hemoglobin.'], recontact: 'hemodynamic instability, recurrent large-volume bleeding, or a drop in hemoglobin' },
+  chole: { name: 'Percutaneous cholecystostomy tube placement with image guidance', short: 'chole tube', risk: 'high', cpt: '47490', sed: 'Moderate',
+    abx: { k: 'cond', agent: 'ceftriaxone 1 g IV', note: 'Recommended if not already on antibiotics. Ceftriaxone 1 g IV is one listed option.' },
+    c: { proc: 'Percutaneous cholecystostomy tube placement with image guidance', purpose: 'Place a drainage tube into the gallbladder through the skin', benefit: 'Drain the infected gallbladder, treat infection, relieve pain', chance: 'Good', risks: 'Bleeding, infection, damage to nerves, vessels, tissues, damage to liver, bowel, or lung, bile leak, tube may clog or move and need to be replaced', options: 'Do nothing, antibiotics alone, surgery' },
+    findings: 'Cholecystostomy tube placed without complication. *** mL of bile aspirated and sent for culture.', post: ['Tube to gravity drainage. Record output.', 'Flush with 10 mL of saline twice daily.'], recontact: 'clinical worsening despite antibiotics' },
+  chest_tube: { name: 'Image-guided left chest tube placement', short: 'image-guided L chest tube', risk: 'low', cpt: '32557', sed: 'Local only',
+    abx: { k: 'na', agent: '', note: 'Not addressed in the SIR document.' },
+    c: { proc: 'Image-guided chest tube placement', purpose: 'Drain fluid or air from around the lung', benefit: 'Help the lung re-expand, ease breathing, test the fluid', chance: 'Good', risks: 'Bleeding, infection, damage to lung or nearby organs, vessels, nerves, collapsed lung, need for repeat chest tube', options: 'Do nothing, repeat imaging, surgery' },
+    findings: 'Left chest tube placed without complication. *** mL of fluid drained and sent for studies.', post: ['Tube to water seal or suction per primary team.', 'Chest X-ray after placement.'], recontact: 'worsening respiratory status' },
+  tbd: { name: '***', short: 'procedure not set', risk: null, cpt: '', sed: 'Moderate', abx: { k: 'na', agent: '', note: '' },
+    c: { proc: '***', purpose: '***', benefit: '***', chance: '***', risks: '***', options: '***' }, findings: '***', post: ['***'], recontact: 'any change in clinical status' }
+};
+const PROC_RX = [['hd_cath', /perm ?cath|tunneled\s+(hemo)?dialysis|tunneled\s+hd\b|\btdc\b/i], ['gtube', /\bg[- ]?tube\b|gastrostomy|\bpeg\b/i],
+  ['pcn_ex', /(nephrostomy|\bpcnu?\b)[^.\n]{0,40}(exchange|check)|(exchange|check)[^.\n]{0,40}(nephrostomy|\bpcnu?\b)/i], ['pcn_new', /nephrostomy|\bpcn\b/i],
+  ['chole', /cholecystostomy|chole tube/i], ['chest_tube', /chest tube|thoracostomy/i], ['port', /\bport\b|port-?a-?cath|mediport/i], ['angio', /angiogra|emboliz|\bangio\b/i]];
+const STATUS = { ready: 'Ready', pending: 'Pending', deferred: 'Deferred', signedoff: 'Signed off' };
+const ORDER = ['ready', 'pending', 'deferred', 'signedoff'];
+const SEDS = ['Local only', 'Minimal', 'Moderate', 'Anesthesia'];
+const OUT = [['consult', 'Consult note'], ['progress', 'Progress note'], ['blurb', 'Brief summary'], ['consent', 'Consent'], ['briefop', 'Brief op note'], ['message', 'Team message']];
+const TEMPLATES = [
+  { key: 'consult', name: 'Consult note', ver: 3, upd: '12/21/2026', body: 'VIR Consult / Reason For Referral / CC / HPI ending in the IR ask / ROS / Physical Exam (General, HEENT, Heart, Lungs, Abdomen, Extremities) / Labs / Imaging / Assessment / Plan bullets / sedation block only when a procedure is planned / Case was discussed with Dr.', rules: 'Unknowns as ***. Any time has a date. Plan lines short.' },
+  { key: 'progress', name: 'Progress note', ver: 2, upd: '12/18/2026', body: 'VIR Progress Note / Subjective / Objective (vitals, Gen, HEENT, CV, Lung, Abd) / Labs / Assessment and Plan / Discussed with Dr.', rules: 'Brief. Assessment and plan together.' },
+  { key: 'blurb', name: 'Brief summary', ver: 2, upd: '12/20/2026', body: 'Last, First MRN (location), age and sex w/ history. Labs with dates. Blood thinners. Plan.', rules: 'One paragraph. MRN right after the name for pasting into Epic.' },
+  { key: 'consent', name: 'Consent', ver: 2, upd: '12/16/2026', body: 'Procedure / Purpose / Benefit / Chance of meeting goal(s) / Performed by / Other risks / Other options / Limitations / Signature / Relationship / Number I called / Witness', rules: 'Keep it broad. Plain-language risks. Same wording when a consent is remade.' },
+  { key: 'briefop', name: 'Brief op note', ver: 2, upd: '12/23/2026', body: 'VIR BRIEF OP NOTE / Procedure date / Procedure name / Pre- and post-procedure diagnosis / Trainee(s) / Attending(s) / Complication(s) / EBL / Specimen / Findings / Plan', rules: 'Official procedure name.' },
+  { key: 'message', name: 'Team message', ver: 1, upd: '12/21/2026', body: 'Who we are, the plan, what we need from the team, when to call back.', rules: 'Two to four sentences.' }
+];
+const SAMPLES = {
+  consult: 'Patient Name: Harold Nguyen\nMRN: 90000634\nLocation: 6C-08\nReason for consult: Cholecystostomy tube placement\n\nHPI: 79 y.o. male with COPD and coronary artery disease admitted 12/25/2026 with acute calculous cholecystitis. Surgery considers him a poor operative candidate. He is on aspirin and SQ heparin.\n\nBP 104/62, HR 98, Temp 38.4, RR 20, SpO2 94% on 2 L\nGeneral: Ill-appearing, alert and oriented.\nLungs: Diminished at the bases.\nAbdomen: Right upper quadrant tenderness.\n\nLabs 12/26/2026: WBC 16.2, Hgb 12.4, Plt 231, Cr 1.1, K 4.0, INR 1.2\n\nUS abdomen (12/25/2026): Distended gallbladder with wall thickening and stones.\n\nDiscussed with Dr. Patel.',
+  labs: 'Whitlock, Marian 90000243\nLabs 12/26/2026: WBC 7.1, Hgb 11.2, Plt 172, Cr 0.9, INR 1.1',
+  plan: 'MRN 90000243. Plan for G tube on Tuesday with Dr. Rivera, moderate sedation. Consent obtained from son Thomas Whitlock 404-555-0142.'
+};
+
+function seed() {
+  const P = (o) => Object.assign({ flags: [], conflicts: [], meds: [], sur: { name: '', rel: '', phone: '' }, imaging: [], complete: false, scrubbed: false }, o);
+  return [
+    P({ id: 'p1', rid: 'IR-0001', last: 'Okafor', first: 'Daniel', mrn: '90000117', age: 58, sex: 'male', loc: '8A-12', service: 'Medicine', consulted: '12/24/2026',
+      reason: 'Tunneled hemodialysis catheter placement', cc: 'Need for dialysis access',
+      hpi: '58 y.o. male with CKD stage 5 not yet on hemodialysis, type 2 diabetes, and hypertension, admitted 12/23/2026 with nausea, vomiting, and worsening renal function (BUN 148, creatinine 10.9) concerning for uremia. Nephrology is planning hemodialysis initiation.',
+      ask: 'tunneled hemodialysis catheter placement', blurbHx: 'CKD5 not yet on HD, T2DM, HTN, admitted 12/23/2026 w/ uremia (BUN 148, Cr 10.9). Nephro starting HD', dx: 'ESRD requiring hemodialysis access',
+      assessment: '58 y.o. male with CKD stage 5 progressing to ESRD with uremic symptoms, requiring hemodialysis initiation and tunneled hemodialysis catheter placement.',
+      vitals: { date: '12/26/2026', bp: '148/86', hr: 82, temp: '36.7', rr: 18, spo2: '98% on room air' },
+      exam: { source: 'Medicine exam 12/26/2026', General: 'No acute distress. Alert and oriented x3.', HEENT: 'Normocephalic, atraumatic.', Heart: 'Regular rate and rhythm.', Lungs: 'Clear to auscultation bilaterally.', Abdomen: '', Extremities: 'Trace bilateral lower extremity edema.' },
+      labs: { date: '12/26/2026', wbc: 6.1, hgb: 9.8, plt: 204, cr: 10.9, k: 5.0, inr: '', inrDate: '' },
+      imaging: [['Chest X-ray', '12/23/2026', 'No acute disease.']], meds: ['SQ heparin'], capacity: 'yes',
+      conflicts: ['Weight is 96 kg in the H&P but 88 kg on the nursing flowsheet'],
+      sources: [['H&P', '12/23/2026', 6120], ['Progress notes', '12/26/2026', 4310], ['Labs', '12/26/2026', 890]],
+      plan: { proc: 'hd_cath', status: 'ready', date: '12/29/2026', sed: 'Moderate', att: 'Rivera', comment: '', consented: true, outpatient: false } }),
+    P({ id: 'p2', rid: 'IR-0002', last: 'Whitlock', first: 'Marian', mrn: '90000243', age: 71, sex: 'female', loc: '7B-04', service: 'Neurology', consulted: '12/25/2026',
+      reason: 'Gastrostomy tube placement', cc: 'Dysphagia',
+      hpi: '71 y.o. female with hypertension and atrial fibrillation admitted 12/14/2026 with a left MCA stroke with aphasia and right-sided weakness. Modified barium swallow showed silent aspiration. She is on tube feeds through a nasogastric feeding tube and SLP recommends gastrostomy tube placement.',
+      ask: 'percutaneous gastrostomy tube placement', blurbHx: 'HTN, AF, admitted 12/14/2026 w/ L MCA stroke, aphasia, silent aspiration on MBS. On NG tube feeds, SLP recs G tube', dx: 'Dysphagia after stroke',
+      assessment: '71 y.o. female with left MCA stroke and dysphagia with silent aspiration, requiring long-term enteral access.',
+      vitals: { date: '12/26/2026', bp: '136/78', hr: 74, temp: '36.9', rr: 16, spo2: '97% on room air' },
+      exam: { source: 'Neurology exam 12/26/2026', General: 'No acute distress. Alert, follows simple commands. Aphasic.', HEENT: 'Nasogastric feeding tube in place.', Heart: 'Irregularly irregular rhythm.', Lungs: 'Non-labored breathing.', Abdomen: 'Soft, non-tender, non-distended.', Extremities: 'Right-sided weakness.' },
+      labs: { date: '12/25/2026', wbc: 7.4, hgb: 11.6, plt: 188, cr: 0.9, k: 4.1, inr: 1.2, inrDate: '11/30/2026' },
+      imaging: [['CT abdomen pelvis', '12/20/2026', 'Stomach in normal position. No colon interposed between the stomach and anterior abdominal wall.']],
+      meds: ['prophylactic enoxaparin'], capacity: 'no', sur: { name: 'Thomas Whitlock', rel: 'son', phone: '404-555-0142' },
+      flags: ['She is aphasic and cannot consent for herself'], conflicts: ['The SLP note says NPO but the nursing note lists a regular diet'],
+      sources: [['H&P', '12/14/2026', 7400], ['Progress notes', '12/26/2026', 5200], ['Imaging', '12/20/2026', 1900], ['Other', '12/24/2026', 1100]],
+      plan: { proc: 'gtube', status: 'pending', date: '', sed: 'Moderate', att: '', comment: '', consented: false, outpatient: false } }),
+    P({ id: 'p3', rid: 'IR-0003', last: 'Brennan', first: 'Luis', mrn: '90000391', age: 44, sex: 'male', loc: '9C-21', service: 'Medicine', consulted: '12/25/2026',
+      reason: 'Displaced left nephrostomy tube', cc: 'Left flank pain',
+      hpi: '44 y.o. male with a solitary left kidney and left ureteral stricture with an indwelling nephrostomy tube, last exchanged 11/18/2026, who presented 12/24/2026 with left flank pain after the tube was pulled during a transfer.',
+      ask: 'nephrostomy tube check and exchange', blurbHx: 'solitary L kidney, L ureteral stricture w/ indwelling PCN (last exchange 11/18/2026), admitted 12/24/2026 w/ flank pain after tube pulled', dx: 'Displaced left nephrostomy tube',
+      assessment: '44 y.o. male with a solitary left kidney and indwelling left nephrostomy tube, with a displaced tube on CT that remains within the collecting system and flushes easily on bedside check. No hydronephrosis.',
+      vitals: { date: '12/26/2026', bp: '128/74', hr: 76, temp: '36.6', rr: 16, spo2: '99% on room air' },
+      exam: { source: 'My exam', General: 'No acute distress.', HEENT: 'Normocephalic.', Heart: 'Regular rate and rhythm.', Lungs: 'Non-labored breathing.', Abdomen: 'Soft, non-tender.', Extremities: 'No edema. Left nephrostomy tube site clean and dry, tube flushes easily.' },
+      labs: { date: '12/26/2026', wbc: 8.2, hgb: 12.9, plt: 310, cr: 1.4, k: 4.3, inr: '', inrDate: '' },
+      imaging: [['CT abdomen pelvis', '12/24/2026', 'Left nephrostomy tube retracted with the coil in the renal pelvis. No hydronephrosis.']],
+      meds: ['aspirin'], capacity: 'yes', conflicts: ['The CT report places the tube coil in the renal parenchyma, but on image review it is in the renal pelvis'],
+      sources: [['H&P', '12/24/2026', 5100], ['Imaging', '12/24/2026', 1600], ['Prior IR notes', '11/18/2026', 2300], ['My exam/dictation', '12/26/2026', 320]],
+      plan: { proc: 'pcn_ex', status: 'signedoff', date: '', sed: 'Moderate', att: 'Nakamura', comment: 'OK to resume aspirin.', consented: false, outpatient: true } }),
+    P({ id: 'p4', rid: 'IR-0004', last: 'Adeyemi', first: 'Grace', mrn: '90000458', age: 66, sex: 'female', loc: 'ED-17', service: 'Emergency', consulted: '12/26/2026',
+      reason: 'Acute lower GI bleed with active extravasation on CTA', cc: 'Rectal bleeding',
+      hpi: '66 y.o. female with atrial fibrillation on apixaban and diverticulosis who presented 12/26/2026 with large-volume rectal bleeding and lightheadedness. Heart rate was 122 on arrival and improved after 2 units of red cells. CTA shows active arterial bleeding in the descending colon.',
+      ask: 'possible angiography and embolization', blurbHx: 'AF on apixaban, diverticulosis, presented 12/26/2026 w/ large-volume rectal bleeding, s/p 2 u pRBC. CTA: active bleed in descending colon', dx: 'Acute lower GI bleed',
+      assessment: '66 y.o. female on apixaban with an acute lower GI bleed and active arterial extravasation in the descending colon on CTA. Currently hemodynamically stable after transfusion.',
+      vitals: { date: '12/26/2026', bp: '118/72', hr: 96, temp: '36.8', rr: 18, spo2: '98% on room air' },
+      exam: { source: 'ED exam 12/26/2026', General: 'No acute distress. Alert and oriented.', HEENT: '', Heart: 'Regular rate.', Lungs: 'Non-labored breathing.', Abdomen: 'Soft, non-tender.', Extremities: '' },
+      labs: { date: '12/26/2026', wbc: 9.9, hgb: 8.4, plt: 176, cr: 1.0, k: 4.0, inr: 1.3, inrDate: '12/26/2026' },
+      imaging: [['CT angiogram GI bleed protocol', '12/26/2026', 'Active arterial bleeding in the descending colon, likely from a left colic artery branch.']],
+      meds: ['apixaban'], capacity: 'yes', flags: ['The time of her last apixaban dose is not documented'],
+      conflicts: ['The ED note says 2 units of blood were given but the nursing record shows 3'],
+      sources: [['H&P', '12/26/2026', 3900], ['Labs', '12/26/2026', 760], ['Imaging', '12/26/2026', 1400]],
+      plan: { proc: 'angio', status: 'deferred', date: '', sed: 'Moderate', att: 'Rivera', comment: 'as the patient is hemodynamically stable and GI plans colonoscopy', consented: false, outpatient: false } }),
+    P({ id: 'p5', rid: 'IR-0005', last: 'Castillo', first: 'Rosa', mrn: '90000512', age: 52, sex: 'female', loc: 'IR holding', service: 'Oncology', consulted: '12/22/2026',
+      reason: 'Chest port placement for chemotherapy', cc: 'Need for venous access',
+      hpi: '52 y.o. female with newly diagnosed left breast cancer, referred for chest port placement before starting chemotherapy.',
+      ask: 'chest port placement', blurbHx: 'L breast cancer, starting chemo. Outpatient port', dx: 'Left breast cancer',
+      assessment: '52 y.o. female with left breast cancer requiring durable venous access for chemotherapy.',
+      vitals: { date: '12/26/2026', bp: '122/70', hr: 72, temp: '36.6', rr: 14, spo2: '99% on room air' },
+      exam: { source: 'My exam', General: 'No acute distress. Alert and oriented.', HEENT: 'Normocephalic, atraumatic.', Heart: 'Regular rate and rhythm.', Lungs: 'Clear to auscultation bilaterally.', Abdomen: 'Soft, non-tender.', Extremities: 'No edema.' },
+      labs: { date: '12/22/2026', wbc: 6.8, hgb: 13.1, plt: 251, cr: 0.8, k: 4.2, inr: '', inrDate: '' },
+      meds: [], capacity: 'yes', sources: [['H&P', '12/22/2026', 2100], ['My exam/dictation', '12/26/2026', 280]],
+      plan: { proc: 'port', status: 'ready', date: '12/26/2026', sed: 'Moderate', att: 'Nakamura', comment: '', consented: true, outpatient: false } })
+  ];
+}
+function seedBook(pts) {
+  const raw = [];
+  pts.forEach(p => p.sources.forEach(s => raw.push({ t: s[1], rid: p.rid, slot: s[0], chars: s[2], ids: '', text: '(sample patient, loaded already filed)' })));
+  return { raw, plans: pts.map(p => ({ t: p.consulted, rid: p.rid, status: p.plan.status, proc: PROCS[p.plan.proc].short, date: p.plan.date, via: 'sample' })), notes: [] };
+}
+
+let state = { mode: 'ir', view: 'patients', sel: 'p1', out: 'consult', sheet: 'raw', seq: 6, patients: seed(), drafts: {}, conf: {}, filed: null,
+  caseLog: [{ id: 'c0', pid: null, date: '12/22/2026', proc: 'Left percutaneous nephrostomy tube exchange', cpt: '50435', att: 'Rivera', role: 'First assistant', site: 'Demo Hospital', type: 'Adult', source: 'Manual',
+    went: 'Old tube was encrusted and the wire would not pass at first. Got through with a hydrophilic wire and a Kumpe catheter.', learned: 'Have the hydrophilic wire open before starting on any tube that is overdue.' }] };
+state.book = seedBook(state.patients);
+state.recent = []; state.chat = {}; state.chatOpen = false; state.drView = 'assist'; state.opened = ['p1'];
+state.ratings = {}; state.drRef = ''; state.custom = {}; state.usage = { hd_cath: 9, gtube: 6, pcn_ex: 5, port: 4, chole: 3, pcn_new: 2, chest_tube: 2, angio: 1 };
+function openPt(id) { state.sel = id; state.opened = [id, ...state.opened.filter(x => x !== id)]; }
+const cur = () => state.patients.find(p => p.id === state.sel) || state.patients[0];
+const allProcs = () => Object.assign({}, PROCS, state.custom);
+const proc = p => PROCS[p.plan.proc] || state.custom[p.plan.proc] || PROCS.tbd;
+const uses = k => state.usage[k] || 0;
+const rankedProcs = () => Object.entries(allProcs()).filter(([k]) => k !== 'tbd').sort((a, b) => uses(b[0]) - uses(a[0]) || a[1].short.localeCompare(b[1].short));
+function addProc(name) {
+  name = name.trim().replace(/\s+/g, ' ');
+  const hit = Object.entries(allProcs()).find(([k, x]) => k !== 'tbd' && (x.name.toLowerCase() === name.toLowerCase() || x.short.toLowerCase() === name.toLowerCase()));
+  if (hit) return hit[0];
+  const key = 'x_' + name.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 40) + '_' + Object.keys(state.custom).length;
+  state.custom[key] = { name, short: name, risk: null, custom: true, added: TODAY, cpt: '', sed: 'Moderate', abx: { k: 'na', agent: '', note: '' },
+    c: { proc: name, purpose: '***', benefit: '***', chance: '***', risks: '***', options: '***' }, findings: '***', post: ['***'], recontact: 'any change in clinical status' };
+  return key;
+}
+function setProc(p, key, via) { if (p.plan.proc !== key) { p.plan.proc = key; p.plan.sed = proc(p).sed; logPlan(p, via); } state.usage[key] = uses(key) + 1; }
+const fullName = p => `${p.first} ${p.last}`;
+const listName = p => `${p.last}, ${p.first}`;
+const procActive = p => p.plan.status === 'ready' || p.plan.status === 'pending';
+
+/* ---------- Text builders ---------- */
+function consentWho(p) {
+  if (p.capacity === 'yes') return 'patient';
+  if (p.capacity === 'no' && p.sur.name) return `the patient's ${p.sur.rel || 'surrogate'}, ${p.sur.name}${p.sur.phone ? ` (${p.sur.phone})` : ''}`;
+  return '***';
+}
+const holdOf = m => (GL.bleed.holds[m] || {}).hold || '***';
+function holdLines(p) {
+  const pr = proc(p);
+  if (!p.meds.length || !pr.risk) return [];
+  if (pr.risk === 'low') return [`Low bleeding risk procedure. No need to hold ${p.meds.join(' or ')}.`];
+  return p.meds.map(m => `Hold ${m} for ${holdOf(m)} prior to the procedure.`);
+}
+function abxLine(p) {
+  const a = proc(p).abx;
+  if (a.k === 'yes') return `Antibiotic prophylaxis with ${a.agent} within 1 hour before the procedure.`;
+  if (a.k === 'cond' && p.plan.proc === 'chole') return `If not already on antibiotics, ${a.agent} within 1 hour before the procedure.`;
+  return '';
+}
+function planLines(p) {
+  const pr = proc(p), pl = p.plan, L = [], hi = GL.bleed.high;
+  const nm = lc(pr.name), extra = pl.comment.trim();
+  if (procActive(p)) {
+    L.push(pl.status === 'ready' ? `Will plan for ${nm} on ${v(pl.date)}.` : `Will plan for ${nm}, date pending IR suite availability.`);
+    L.push(pl.sed === 'Local only' ? 'Procedure to be done with local anesthetic only. No NPO requirement.' : `NPO at midnight prior to the procedure${pl.status === 'pending' ? ' once scheduled' : ''}.`);
+    if (pr.risk === 'high') L.push(`CBC and PT/INR prior to the procedure. Goal INR ${hi.inr} or less, platelets ${hi.plt},000 or greater.`);
+    L.push(...holdLines(p));
+    const ab = abxLine(p); if (ab) L.push(ab);
+    L.push(pl.consented ? `Consent obtained from ${consentWho(p)}.` : `Consent to be obtained from ${consentWho(p)}.`);
+    if (extra) L.push(dot(extra));
+    L.push('Will continue to follow.');
+  } else if (pl.status === 'deferred') {
+    L.push(`No ${nm} at this time${extra ? ', ' + extra.replace(/[.]$/, '') : ''}.`);
+    L.push(`Please re-contact IR for ${pr.recontact}.`);
+    L.push('Will continue to follow.');
+  } else if (pl.outpatient) {
+    L.push(`No urgent intervention needed. Will plan for ${nm} as an outpatient.`);
+    L.push('Outpatient IR appointment to be arranged prior to discharge.');
+    if (extra) L.push(dot(extra));
+    L.push(`Please re-contact IR for ${pr.recontact}.`);
+    L.push('IR will sign off. Please call with questions.');
+  } else {
+    L.push('No IR intervention indicated at this time.');
+    if (extra) L.push(dot(extra));
+    L.push('IR will sign off. Please call with questions.');
+  }
+  return L.map(x => '- ' + x);
+}
+const EXK = ['General', 'HEENT', 'Heart', 'Lungs', 'Abdomen', 'Extremities'];
+function labText(p) {
+  const l = p.labs, a = [`WBC ${v(l.wbc)}, Hgb ${v(l.hgb)}, platelets ${v(l.plt)}`, `K ${v(l.k)}, creatinine ${v(l.cr)}`];
+  a.push(l.inr ? `INR ${l.inr} (${v(l.inrDate)})` : (proc(p).risk === 'high' ? 'INR ***' : 'No recent INR'));
+  return a;
+}
+function vitalsLine(p) { const x = p.vitals; return `Vitals (${v(x.date)}): BP ${v(x.bp)}, HR ${v(x.hr)}, Temp ${v(x.temp)} °C, RR ${v(x.rr)}, SpO2 ${v(x.spo2)}`; }
+function consultNote(p) {
+  const A = ['VIR Consult', '', `Patient Name: ${fullName(p)}`, `Patient MRN: ${v(p.mrn)}`, `Location: ${v(p.loc)}`, '', `Reason For Referral: ${v(p.reason)}`, '', `CC: ${v(p.cc)}`, '',
+    `HPI: ${v(p.hpi)} IR is consulted for ${v(p.ask)}.`, '', 'ROS: Negative except as noted in HPI.', '', 'Physical Exam:', vitalsLine(p),
+    ...EXK.map(k => `${k}: ${v(p.exam[k])}`), '', `Labs (${v(p.labs.date)}):`, ...labText(p), '',
+    'Imaging: All relative imaging reviewed. Pertinent imaging findings include:', ...(p.imaging.length ? p.imaging.map(i => `${i[0]} (${i[1]}): ${i[2]}`) : ['***']), '',
+    `Assessment: ${v(p.assessment)}`, '', 'Plan:', ...planLines(p), ''];
+  if (procActive(p)) {
+    A.push('Recommendation for Sedation and Analgesia If Recommendation Accepted:', `Intended level of sedation: ${p.plan.sed}`);
+    if (p.plan.sed !== 'Local only') A.push('Mallampati: ***', 'ASA: ***', 'NPO status: ***', 'Pre-sedation assessment: ***', 'Airway: ***');
+    A.push('');
+  }
+  A.push(`Case was discussed with Dr. ${v(p.plan.att)}`, '', SIG);
+  return A.join('\n');
+}
+function progressNote(p) {
+  return ['VIR Progress Note', '', 'Subjective:', `${v(p.hpi)} No acute events overnight. ***`, '', 'Objective:', vitalsLine(p), '',
+    `Gen: ${v(p.exam.General)}`, `HEENT: ${v(p.exam.HEENT)}`, `CV: ${v(p.exam.Heart)}`, `Lung: ${v(p.exam.Lungs)}`, `Abd: ${v(p.exam.Abdomen)}`, '',
+    `Labs (${v(p.labs.date)}): ${labText(p).join('. ')}.`, '', 'Assessment/Plan:', v(p.assessment), ...planLines(p), '', `Discussed with Dr. ${v(p.plan.att)}`, '', SIG].join('\n');
+}
+function planShort(p) {
+  const pr = proc(p), pl = p.plan, s = pl.status, c = pl.comment.trim().replace(/[.]$/, '');
+  if (procActive(p)) {
+    const bits = [`${pr.short} ${s === 'ready' ? v(pl.date) : 'pending suite availability'}`, pl.sed === 'Local only' ? 'local only, no NPO' : `${lc(pl.sed)} sedation, NPO at MN`];
+    if (pr.risk === 'high') { bits.push('needs INR/CBC'); p.meds.forEach(m => bits.push(`hold ${m} ${holdOf(m)}`)); }
+    else if (p.meds.length) bits.push(`no hold for ${p.meds.join('/')}`);
+    if (pr.abx.k === 'yes') bits.push(`${pr.abx.agent.split(' ')[0]} pre-procedure`);
+    if (c) bits.push(c);
+    return bits.join(', ') + '. ' + (pl.consented ? `Consented (${p.capacity === 'yes' ? 'patient' : v(p.sur.name)}).` : `Needs consent (${p.capacity === 'yes' ? 'patient' : p.sur.name ? `${p.sur.rel} ${p.sur.name} ${p.sur.phone}`.trim() : '***'}).`);
+  }
+  if (s === 'deferred') return `no ${pr.short} for now${c ? ', ' + c : ''}. Re-contact for ${pr.recontact}.`;
+  if (pl.outpatient) return `${pr.short} as outpatient, appointment before discharge.${c ? ' ' + c + '.' : ''} IR signed off.`;
+  return `no IR intervention.${c ? ' ' + c + '.' : ''} IR signed off.`;
+}
+function blurb(p) {
+  const l = p.labs, sx = p.sex === 'female' ? 'F' : 'M';
+  const labs = `WBC ${v(l.wbc)}, Hgb ${v(l.hgb)}, plt ${v(l.plt)}, Cr ${v(l.cr)} (${v(l.date)})${l.inr ? `, INR ${l.inr} (${v(l.inrDate)})` : ''}`;
+  const meds = p.meds.length ? ` On ${p.meds.join(', ')}.` : '';
+  return `${listName(p)} ${v(p.mrn)} (${v(p.loc)}) — ${v(p.age)} yo ${sx} w/ ${v(p.blurbHx)}. ${labs}.${meds} Plan: ${planShort(p)}`;
+}
+function consentText(p) {
+  const c = proc(p).c, self = p.capacity === 'yes';
+  const A = [`Procedure: ${c.proc}`, '', `Purpose: ${c.purpose}`, '', `Benefit: ${c.benefit}`, '', `Chance of meeting goal(s): ${c.chance}`, '', `Performed by: ${p.plan.att ? 'Dr. ' + p.plan.att : '***'}`, '',
+    `Other risks: ${c.risks}`, '', `Other options: ${c.options}`, '', 'Limitations: NONE', '',
+    `Signature: ${self ? fullName(p) : v(p.sur.name)}`, `Relationship: ${self ? 'Self' : v(p.sur.rel)}`];
+  if (!self) A.push('', `Number I called: ${v(p.sur.phone)}`, 'Witness: ***');
+  if (!procActive(p)) A.unshift(`(No procedure is planned. Status is "${STATUS[p.plan.status]}".)`, '');
+  return A.join('\n');
+}
+function briefOp(p) {
+  const pr = proc(p);
+  return ['VIR BRIEF OP NOTE', '', `PROCEDURE DATE: ${v(p.plan.date || TODAY)}`, '', `PROCEDURE NAME: ${pr.name}`, '', `PRE-PROCEDURE DIAGNOSIS: ${v(p.dx)}`, '',
+    'POST-PROCEDURE DIAGNOSIS: Unchanged from Pre-Procedural Diagnosis', '', 'TRAINEE(S): Samuel Jaehyun Han, MD', '', `ATTENDING(S): ${p.plan.att ? p.plan.att + ', MD' : '***'}`, '',
+    'COMPLICATION(S): None immediate', '', 'ESTIMATED BLOOD LOSS: Minimal', '', 'SPECIMEN REMOVED: N/A', '', `FINDINGS: ${pr.findings}`, '', 'PLAN:', ...pr.post.map(x => '- ' + x), '',
+    'Electronically signed by: Samuel Jaehyun Han, MD'].join('\n');
+}
+function message(p) {
+  const pr = proc(p), pl = p.plan, c = pl.comment.trim().replace(/[.]$/, '');
+  let s = `Hi, this is IR regarding ${fullName(p)} (MRN ${v(p.mrn)}). `;
+  if (procActive(p)) {
+    s += pl.status === 'ready' ? `We plan ${lc(pr.name)} on ${v(pl.date)}. ` : `We plan ${lc(pr.name)} and will confirm the date once a slot opens. `;
+    const asks = [];
+    if (pl.sed !== 'Local only') asks.push('keep the patient NPO at midnight before the procedure');
+    if (pr.risk === 'high') { asks.push('order a PT/INR and CBC'); p.meds.forEach(m => asks.push(`hold ${m} for ${holdOf(m)} beforehand`)); }
+    else if (p.meds.length) asks.push(`continue ${p.meds.join(' and ')}, no hold needed`);
+    if (asks.length) s += 'Please ' + asks.join(', ') + '. ';
+    if (c) s += c + '. ';
+  } else if (pl.status === 'deferred') s += `We are holding off on ${lc(pr.name)} for now${c ? ', ' + c : ''}. Please re-contact us for ${pr.recontact}. `;
+  else if (pl.outpatient) s += `No urgent intervention is needed. We will arrange ${lc(pr.name)} as an outpatient before discharge. ${c ? c + '. ' : ''}`;
+  else s += `No IR intervention is indicated at this time, and we will sign off. ${c ? c + '. ' : ''}`;
+  return s + 'The note is in. Thank you.';
+}
+const BUILD = { consult: consultNote, progress: progressNote, blurb, consent: consentText, briefop: briefOp, message };
+
+/* ---------- Checks, read from the guideline reference ---------- */
+function readiness(p) {
+  const pr = proc(p), l = p.labs, I = [], B = GL.bleed;
+  if (!pr.risk) return [pr.custom ? { k: 'todo', t: 'No reference entry for this procedure yet', d: 'It was added by you. Bleeding risk, antibiotic and consent wording need to be set once, then they apply every time.' } : { k: 'todo', t: 'Procedure not set', d: 'Paste or type the plan and the checks will fill in.' }];
+  const thr = B[pr.risk];
+  I.push({ k: 'info', t: `${pr.risk === 'high' ? 'High' : 'Low'} bleeding risk`, d: pr.name, r: B.ref });
+  if (!p.meds.length) I.push({ k: 'ok', t: 'No blood thinners on file' });
+  p.meds.forEach(m => I.push(pr.risk === 'low' ? { k: 'ok', t: `${m}: do not withhold`, r: B.ref } : { k: 'todo', t: `Hold ${m} for ${holdOf(m)}`, d: `Restart: ${(B.holds[m] || {}).restart || '***'}`, r: B.ref }));
+  const inr = parseFloat(l.inr);
+  if (pr.risk === 'high') {
+    if (!l.inr) I.push({ k: 'todo', t: 'No INR on file', d: thr.labs, r: B.ref });
+    else if (inr > thr.inrMax) I.push({ k: 'warn', t: `INR ${l.inr} is above ${thr.inrMax}`, d: `Goal ${thr.inrText}`, r: B.ref });
+    else if (inr > thr.inr) I.push({ k: 'todo', t: `INR ${l.inr} is in the ${thr.inr} to ${thr.inrMax} range`, d: 'Attending decision', r: B.ref });
+    else I.push({ k: 'ok', t: `INR ${l.inr} (${v(l.inrDate)})`, d: `Goal ${thr.inrText}`, r: B.ref });
+  } else I.push(l.inr && inr > thr.inr ? { k: 'warn', t: `INR ${l.inr} is above ${thr.inr}`, r: B.ref } : { k: 'ok', t: 'INR not required', d: thr.labs, r: B.ref });
+  const plt = parseFloat(l.plt);
+  I.push(!l.plt ? (pr.risk === 'high' ? { k: 'todo', t: 'No platelet count on file', r: B.ref } : { k: 'ok', t: 'Platelet count not required', r: B.ref }) : plt < thr.plt ? { k: 'warn', t: `Platelets ${l.plt} below ${thr.plt}`, r: B.ref } : { k: 'ok', t: `Platelets ${l.plt}`, d: `Transfuse if under ${thr.plt}`, r: B.ref });
+  const a = pr.abx;
+  if (a.k === 'yes') I.push({ k: 'todo', t: `Antibiotic: ${a.agent}`, d: `${a.note} ${GL.abx.timing}`, r: GL.abx.ref });
+  else if (a.k === 'cond') I.push({ k: 'todo', t: 'Antibiotic: depends on the patient', d: a.note, r: GL.abx.ref });
+  else if (a.k === 'no') I.push({ k: 'ok', t: 'No routine antibiotic', d: a.note, r: GL.abx.ref });
+  else I.push({ k: 'info', t: 'Antibiotic: no guideline entry', d: a.note, r: GL.abx.ref });
+  I.push(p.plan.sed === 'Local only' ? { k: 'ok', t: 'No fasting needed', d: 'Local anesthetic only', r: GL.npo.ref } : { k: 'todo', t: 'NPO for sedation', d: GL.npo.text, r: GL.npo.ref });
+  if (p.plan.consented) I.push({ k: 'ok', t: 'Consent obtained' });
+  else if (p.capacity === 'yes') I.push({ k: 'todo', t: 'Consent: patient can sign' });
+  else if (p.capacity === 'no' && p.sur.name) I.push(p.sur.phone ? { k: 'todo', t: `Consent: call ${p.sur.name} (${p.sur.rel})`, d: p.sur.phone } : { k: 'warn', t: `Consent: no phone number for ${p.sur.name}` });
+  else I.push({ k: 'warn', t: p.capacity === 'no' ? 'Consent: no surrogate on file' : 'Consent: assess capacity' });
+  p.flags.forEach(f => I.push({ k: 'warn', t: f }));
+  return I;
+}
+function toConfirm(p) {
+  const pr = proc(p), l = p.labs, C = [];
+  if (!pr.risk) C.push({ t: pr.custom ? 'Bleeding risk, antibiotic and consent wording for this new procedure' : 'Procedure' });
+  if (!p.plan.att) C.push({ t: 'Attending name' });
+  if (p.plan.status === 'ready' && !p.plan.date) C.push({ t: 'Procedure date' });
+  if (p.exam.source && !/^My exam/.test(p.exam.source)) C.push({ t: `Exam is from ${p.exam.source}. Confirm at bedside.` });
+  const blank = EXK.filter(k => !p.exam[k]);
+  if (blank.length) C.push({ t: `Exam lines blank: ${blank.join(', ')}` });
+  const age = dayDiff(l.inrDate, TODAY);
+  if (pr.risk === 'high' && procActive(p) && l.inr && (age === null || age > 7)) C.push({ t: `INR is from ${v(l.inrDate)}. SIR sets no time window, so check local policy.` });
+  if (p.capacity === 'unclear') C.push({ t: 'Capacity to consent' });
+  if (p.capacity === 'no' && !p.sur.phone) C.push({ t: 'Surrogate phone number' });
+  if (procActive(p) && p.plan.sed !== 'Local only') C.push({ t: 'Sedation block: Mallampati, ASA, airway' });
+  if (pr.abx.k === 'cond' && procActive(p)) C.push({ t: 'Whether antibiotic prophylaxis applies to this patient' });
+  p.conflicts.forEach(x => C.push({ t: x, conflict: true }));
+  return C;
+}
+/* Overview: the short version shown on the patient page (stand-in for what the model would write) */
+function overview(p) {
+  const pr = proc(p), pl = p.plan, l = p.labs, B = GL.bleed, act = procActive(p), thr = pr.risk ? B[pr.risk] : null, red = [], need = [], pend = [], ok = [];
+  const A = (arr, t, r) => arr.push({ t, r: r || '' });
+  const c = pl.comment.trim().replace(/[.]$/, ''), sx = p.sex ? (p.sex === 'female' ? 'F' : 'M') : '';
+  const where = pl.status === 'ready' ? `${pr.short} ${v(pl.date)}` : pl.status === 'pending' ? `${pr.short}, date pending` : pl.status === 'deferred' ? `No ${pr.short} for now${c ? ', ' + c : ''}` : pl.outpatient ? `${pr.short} as outpatient, signed off` : 'No IR intervention, signed off';
+  const sum = `${p.age || '***'}${sx} w/ ${p.blurbHx || '***'}. ${where}${act && pr.risk ? ` (${pr.risk} bleeding risk)` : ''}.`;
+  p.flags.forEach(f => A(red, dot(f)));
+  p.conflicts.forEach(x => A(red, dot(x)));
+  const inr = parseFloat(l.inr), plt = parseFloat(l.plt), age = dayDiff(l.inrDate, TODAY);
+  if (!pr.risk) A(need, pr.custom ? 'This new procedure has no bleeding risk, antibiotic or consent wording on file yet.' : 'No procedure is set yet.');
+  if (act) {
+    if (!pl.att) A(need, 'No attending is assigned yet.');
+    if (pl.status === 'ready' && !pl.date) A(need, 'The procedure date is not set.');
+    if (thr) {
+      if (pr.risk === 'high') {
+        if (!l.inr) A(need, 'There is no INR on file, and one is needed for a high bleeding risk procedure.', B.ref);
+        else if (inr > thr.inrMax) A(red, `INR is ${l.inr}, above the goal of ${thr.inr} for this procedure.`, B.ref);
+        else if (inr > thr.inr) A(need, `INR is ${l.inr}, in the ${thr.inr} to ${thr.inrMax} range, so it is the attending's call.`, B.ref);
+        else if (age === null || age > 7) A(need, `The last INR is ${l.inr} from ${v(l.inrDate)}, so a newer one may be needed.`);
+        else ok.push(`INR ${l.inr}`);
+        if (!l.plt) A(need, 'There is no platelet count on file.', B.ref);
+      } else if (l.inr && inr > thr.inr) A(red, `INR is ${l.inr}, above the limit of ${thr.inr} for a low-risk procedure.`, B.ref);
+      if (l.plt) { if (plt < thr.plt) A(red, `Platelets are ${l.plt}, under the threshold of ${thr.plt}.`, B.ref); else ok.push(`plt ${l.plt}`); }
+      if (p.meds.length) { if (pr.risk === 'low') ok.push(`no hold for ${p.meds.join(', ')}`); else p.meds.forEach(m => A(pend, `Hold ${m} for ${holdOf(m)} before the procedure.`, B.ref)); }
+      if (pr.abx.k === 'yes') A(pend, `Give ${pr.abx.agent} within 1 hour before the procedure.`, GL.abx.ref);
+      else if (pr.abx.k === 'cond') A(need, p.plan.proc === 'chole' ? `Give ${pr.abx.agent} beforehand if the patient is not already on antibiotics.` : 'Antibiotic prophylaxis is only needed for a higher-risk patient or an occluded tube, so check whether it applies.', GL.abx.ref);
+    }
+    if (pl.sed !== 'Local only') { A(pend, 'Keep the patient NPO from midnight for sedation.', GL.npo.ref); A(need, 'The sedation assessment (Mallampati, ASA, airway) still needs to be done.'); }
+    if (pl.consented) ok.push('consented');
+    else if (p.capacity === 'yes') A(pend, 'Consent still needs to be signed by the patient.');
+    else if (p.capacity === 'no' && p.sur.name) { if (p.sur.phone) A(pend, `Consent still needs to be obtained from ${p.sur.rel} ${p.sur.name} at ${p.sur.phone}.`); else A(red, `There is no phone number for ${p.sur.rel} ${p.sur.name}, who would give consent.`); }
+    else if (p.capacity === 'no') A(red, 'The patient cannot consent and no surrogate is on file.');
+    else A(need, 'Capacity to consent has not been assessed.');
+  }
+  const blank = EXK.filter(k => !p.exam[k]), mine = /^My exam/.test(p.exam.source || ''), bl = blank.length ? ` ${blank.join(', ')} ${blank.length > 1 ? 'are' : 'is'} blank.` : '';
+  if (act && !mine) A(need, (p.exam.source ? `The exam on file is the ${p.exam.source.replace(/ \d.*$/, '').replace(/^Pasted exam$/, 'pasted exam')}, so it needs a bedside check.` : 'There is no exam on file yet.') + bl);
+  else if (act && blank.length) A(need, 'The exam is incomplete.' + bl);
+  return { sum, red, need, pend, ok };
+}
+const openCount = p => { const o = overview(p); return o.red.length + o.need.length; };
+
+/* ---------- Intake: de-identify, sort, extract (stand-in for the model step) ---------- */
+const NAME = "[A-Z][a-zA-Z'’-]+";
+function redact(text, opts) {
+  const dict = {}, counts = {}, seen = {};
+  /* key decides which values share a token; shown is what the token turns back into */
+  const tok = (type, shown, key) => { const k = type + '|' + (key || shown.toLowerCase()); counts[type] = (counts[type] || 0) + 1; if (!seen[k]) { const n = Object.keys(seen).filter(x => x.startsWith(type + '|')).length + 1; seen[k] = `[${type}_${n}]`; dict[seen[k]] = shown; } return seen[k]; };
+  const swap = (list, type, shown, key) => list.filter(n => n && n.length > 2 && n !== 'Unnamed').forEach(n => { out = out.replace(new RegExp('\\b' + reEsc(n) + '\\b', 'g'), m => tok(type, shown || m, key)); });
+  let out = text;
+  out = out.replace(new RegExp(`\\b(?:Dr\\.?|Doctor)[ \\t]+${NAME}(?:[ \\t]+${NAME})?`, 'g'), m => tok('PHYSICIAN', m));
+  const P = state.patients;
+  P.forEach(p => swap([`${p.last}, ${p.first}`, `${p.first} ${p.last}`], 'PATIENT', fullName(p), p.id));
+  P.forEach(p => swap([p.sur.name], 'CONTACT', p.sur.name, p.id));
+  P.forEach(p => swap([p.last, p.first], 'PATIENT', fullName(p), p.id));
+  P.forEach(p => { swap(p.sur.name.split(/\s+/), 'CONTACT', p.sur.name, p.id); swap([p.plan.att], 'PHYSICIAN'); });
+  out = out.replace(new RegExp(`((?:Patient Name|Patient|Name)\\s*:\\s*)(${NAME}(?:,?[ \\t]+${NAME}){0,2})`, 'g'), (m, a, b) => a + tok('PATIENT', b));
+  out = out.replace(new RegExp(`\\b(son|daughter|wife|husband|sister|brother|niece|nephew|mother|father|spouse|partner)([,:]?[ \\t]+)(${NAME}(?:[ \\t]+${NAME})?)`, 'g'), (m, a, b, c) => a + b + tok('CONTACT', c));
+  out = out.replace(/(?:\(\d{3}\)\s?|\b\d{3}[-. ])\d{3}[-. ]\d{4}\b/g, m => tok('PHONE', m, m.replace(/\D/g, '')));
+  out = out.replace(/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g, m => {
+    const n = opts && opts.days ? dayDiff(TODAY, m) : null; if (n === null) return tok('DATE', m);
+    const t = `[DAY${n >= 0 ? '+' : ''}${n}]`; dict[t] = m; counts.DATE = (counts.DATE || 0) + 1; return t; });
+  out = out.replace(/(?<![\d.\-+])\d{6,10}(?!\d|\.\d|\s?(?:mm|cm|mL|cc|HU)\b)/g, m => tok('MRN', m));
+  return { text: out, counts, dict, n: Object.values(counts).reduce((a, b) => a + b, 0) };
+}
+const rehydrate = (s, dict) => s.replace(/\[(?:[A-Z]+_\d+|DAY[+-]\d+)\]/g, t => dict[t] || t).replace(/\bDAY([+-]\d+)\b/g, (m, n) => dict[`[DAY${n}]`] || m);
+function slotOf(t) {
+  if (/\b(VIR|IR)\s+(consult|progress|brief)|brief op note/i.test(t)) return 'Prior IR notes';
+  if (/\bHPI\b|history of present illness|reason for (consult|referral)/i.test(t)) return 'H&P';
+  if (/\b(impression|findings)\s*:|^\s*(CTA?|MRI|US|ultrasound|x-?ray|CXR)\b[^\n]*:/im.test(t) && t.length > 200) return 'Imaging';
+  if (/subjective\s*:|progress note|overnight/i.test(t)) return 'Progress notes';
+  if (/\b(hgb|hemoglobin|plt|platelets|inr|wbc)\b/i.test(t) && t.length < 400 && !/\b(plan|will)\b/i.test(t)) return 'Labs';
+  if (/^\s*(CTA?|MRI|US|ultrasound|x-?ray|CXR)\b[^\n]*:/im.test(t)) return 'Imaging';
+  if (/\b(plan|will|hold off|defer|sign off|schedule|consent)\b/i.test(t) || /^(general|gen|lungs?|abd)/im.test(t)) return 'My exam/dictation';
+  return 'Other';
+}
+function planDate(t) {
+  let m = /\b(\d{1,2}\/\d{1,2}\/\d{4})\b/.exec(t); if (m) return m[1];
+  m = /\b(\d{1,2})\/(\d{1,2})\b(?!\/)/.exec(t);
+  if (m) { const y = parseD(TODAY).getFullYear(); let d = `${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}/${y}`; if (dayDiff(TODAY, d) < -30) d = d.slice(0, 6) + (y + 1); return d; }
+  if (/\btomorrow\b/i.test(t)) return addDays(TODAY, 1);
+  if (/\btoday\b/i.test(t)) return TODAY;
+  m = /\b(sun|mon|tues?|wed(?:nes)?|thur?s?|fri|sat(?:ur)?)(?:day)?\b/i.exec(t);
+  if (m) { const want = ['su', 'mo', 'tu', 'we', 'th', 'fr', 'sa'].indexOf(m[1].slice(0, 2).toLowerCase()), now = parseD(TODAY).getDay(); return addDays(TODAY, ((want - now + 7) % 7) || 7); }
+  return '';
+}
+function fileText(raw) {
+  const text = raw.trim(), ch = [], num = (re) => { const m = re.exec(text); return m ? m[1] : ''; };
+  let m, mrn = num(/\bMRN\s*[:#]?\s*(\d{6,10})\b/i), last = '', first = '';
+  if ((m = new RegExp(`(?:^|\\n)\\s*(${NAME}),\\s*(${NAME})\\s+(?:MRN\\s*[:#]?\\s*)?(\\d{6,10})`).exec(text))) { last = m[1]; first = m[2]; mrn = mrn || m[3]; }
+  else if ((m = /(?:^|\n)\s*(?:Patient Name|Patient|Name)\s*:\s*([^\n]+)/i.exec(text))) { const s = m[1].trim(); if (s.includes(',')) { [last, first] = s.split(',').map(x => x.trim().split(/\s+/)[0]); } else { const w = s.split(/\s+/); first = w[0]; last = w[w.length - 1]; } }
+  let p = mrn ? state.patients.find(x => x.mrn === mrn) : last ? state.patients.find(x => x.last.toLowerCase() === last.toLowerCase() && (!first || x.first.toLowerCase() === first.toLowerCase())) : cur();
+  let isNew = false;
+  if (!p) {
+    isNew = true;
+    p = { id: 'p' + state.seq, rid: 'IR-' + String(state.seq).padStart(4, '0'), last: last || 'Unnamed', first: first || '', mrn, age: '', sex: '', loc: '', service: '', consulted: TODAY, reason: '', cc: '', hpi: '', ask: '', blurbHx: '', dx: '', assessment: '',
+      vitals: {}, exam: { source: '' }, labs: {}, imaging: [], meds: [], flags: [], conflicts: [], sources: [], capacity: 'unclear', sur: { name: '', rel: '', phone: '' }, complete: false, scrubbed: false,
+      plan: { proc: 'tbd', status: 'pending', date: '', sed: 'Moderate', att: '', comment: '', consented: false, outpatient: false } };
+    state.seq++; state.patients.push(p); ch.push('New patient started');
+  }
+  openPt(p.id);
+  if (!p.mrn && mrn) p.mrn = mrn;
+  const slot = slotOf(text), red = redact(text);
+  /* identity and narrative */
+  if ((m = /\b(\d{1,3})\s*[- ]?(?:y\.?o\.?|yo|y\/o|year[- ]old)\s*(male|female|man|woman|m|f)\b/i.exec(text)) && (isNew || !p.age)) { p.age = +m[1]; p.sex = /^(f|w)/i.test(m[2]) ? 'female' : 'male'; ch.push(`Age and sex: ${p.age} ${p.sex}`); }
+  if ((m = /\b(?:Location|Unit|Bed|Room)\s*:\s*([^\n,;]+)/i.exec(text))) { p.loc = m[1].trim(); ch.push(`Location: ${p.loc}`); }
+  if ((m = /Reason for (?:consult|referral)\s*:\s*([^\n]+)/i.exec(text))) { p.reason = m[1].trim(); p.dx = p.dx || p.reason; ch.push('Reason for referral'); }
+  if ((m = /\bCC\s*:\s*([^\n]+)/.exec(text))) p.cc = m[1].trim();
+  if ((m = /(?:^|\n)\s*(?:HPI|History of Present Illness)\s*:?\s*\n?([^\n]+(?:\n(?!\s*\n)[^\n]+)*)/i.exec(text))) {
+    p.hpi = m[1].replace(/\s+/g, ' ').trim(); ch.push('HPI');
+    const s1 = firstSent(p.hpi).replace(/^\d+\s*[- ]?(?:y\.?o\.?|yo|year[- ]old)\s*\w+\s+with\s+/i, '').replace(/\.$/, '');
+    if (!p.blurbHx) p.blurbHx = s1;
+    if (!p.assessment) p.assessment = dot(firstSent(p.hpi));
+  }
+  if ((m = /(?:^|\n)\s*Assessment\s*:\s*([^\n]+)/i.exec(text))) { p.assessment = m[1].trim(); ch.push('Assessment'); }
+  /* vitals and exam */
+  const vit = { bp: num(/\bBP\s*:?\s*(\d{2,3}\/\d{2,3})/i), hr: num(/\b(?:HR|pulse)\s*:?\s*(\d{2,3})\b/i), temp: num(/\bTemp(?:erature)?\s*:?\s*(\d{2}(?:\.\d)?)/i), rr: num(/\bRR\s*:?\s*(\d{1,2})\b/i), spo2: num(/\bSpO2\s*:?\s*(\d{2,3}%[^,\n]*)/i) };
+  if (vit.bp || vit.hr) { Object.keys(vit).forEach(k => { if (vit[k]) p.vitals[k] = vit[k]; }); p.vitals.date = TODAY; ch.push('Vitals'); }
+  const EXMAP = { general: 'General', gen: 'General', heent: 'HEENT', heart: 'Heart', cv: 'Heart', cardiovascular: 'Heart', lungs: 'Lungs', lung: 'Lungs', abdomen: 'Abdomen', abd: 'Abdomen', extremities: 'Extremities', ext: 'Extremities' };
+  let ex = 0; const exRe = /^\s*(General|Gen|HEENT|Heart|CV|Cardiovascular|Lungs?|Abd(?:omen)?|Ext(?:remities)?)\s*:\s*(.+)$/gim;
+  while ((m = exRe.exec(text))) { p.exam[EXMAP[m[1].toLowerCase()]] = m[2].trim(); ex++; }
+  if (ex) { p.exam.source = /\bmy exam\b/i.test(text) ? 'My exam' : `Pasted exam ${TODAY}`; ch.push(`Exam: ${ex} line${ex > 1 ? 's' : ''}`); }
+  /* labs */
+  const L = { wbc: num(/\bWBC\s*[:=]?\s*(\d{1,3}(?:\.\d)?)\b/i), hgb: num(/\b(?:hgb|hemoglobin|hb)\s*[:=]?\s*(\d{1,2}(?:\.\d)?)\b/i), plt: num(/\b(?:plt|platelets?)(?:\s+count)?\s*[:=]?\s*(\d{2,4})\b/i), cr: num(/\b(?:Cr|creatinine|creat)\s*[:=]?\s*(\d{1,2}(?:\.\d+)?)\b/i), k: num(/\bK\+?\s*[:=]?\s*(\d\.\d)\b/) };
+  const inrM = /(goal\s+)?\bINR\s*(?:of|is|was|[:=])?\s*(\d(?:\.\d+)?)\b/i.exec(text), inr = inrM && !inrM[1] ? inrM[2] : '';
+  const ld = num(/\blabs?\s*(?:\(|on\s+|from\s+)?(\d{1,2}\/\d{1,2}\/\d{4})/i) || TODAY, got = Object.keys(L).filter(k => L[k]);
+  if (got.length) { got.forEach(k => { p.labs[k] = L[k]; }); p.labs.date = ld; ch.push(`Labs (${ld}): ${got.map(k => `${{ wbc: 'WBC', hgb: 'Hgb', plt: 'platelets', cr: 'Cr', k: 'K' }[k]} ${L[k]}`).join(', ')}`); }
+  if (inr) { p.labs.inr = inr; p.labs.inrDate = ld; ch.push(`INR ${inr} (${ld})`); }
+  /* blood thinners */
+  const MEDS = [['apixaban', /\b(apixaban|eliquis)\b/i], ['rivaroxaban', /\b(rivaroxaban|xarelto)\b/i], ['dabigatran', /\b(dabigatran|pradaxa)\b/i], ['warfarin', /\b(warfarin|coumadin)\b/i], ['clopidogrel', /\b(clopidogrel|plavix)\b/i], ['ticagrelor', /\b(ticagrelor|brilinta)\b/i], ['prasugrel', /\b(prasugrel|effient)\b/i], ['aspirin', /\baspirin\b/i],
+    ['heparin drip', /\bheparin\s+(drip|gtt|infusion)\b/i], ['SQ heparin', /\b(sq|subq|subcutaneous)\s+heparin\b|\bheparin\s+(sq|subq|subcutaneous)\b/i], ['therapeutic enoxaparin', /\btherapeutic\s+(enoxaparin|lovenox)\b|\b(enoxaparin|lovenox)\s+1\s?mg\/kg/i], ['prophylactic enoxaparin', /\b(enoxaparin|lovenox)\b/i]];
+  const add = [], off = [];
+  MEDS.forEach(([name, re]) => { const mm = re.exec(text); if (!mm) return; if (name === 'prophylactic enoxaparin' && add.includes('therapeutic enoxaparin')) return;
+    (/(not on|off|stopped|discontinued|no longer on)\s+(?:the\s+)?$/i.test(text.slice(Math.max(0, mm.index - 22), mm.index)) ? off : add).push(name); });
+  const newMeds = add.filter(x => !p.meds.includes(x));
+  if (newMeds.length) { p.meds.push(...newMeds); ch.push(`Blood thinners: ${newMeds.join(', ')}`); }
+  if (off.some(x => p.meds.includes(x))) { p.meds = p.meds.filter(x => !off.includes(x)); ch.push(`No longer on: ${off.join(', ')}`); }
+  /* imaging */
+  const imRe = /^\s*((?:Chest X-ray|CTA?|MRI|Ultrasound|US|X-?ray|CXR)\b[^:(\n]*?)\s*(?:\((\d{1,2}\/\d{1,2}\/\d{4})\))?\s*:\s*(.+)$/gim; let im = 0;
+  while ((m = imRe.exec(text))) { p.imaging.push([m[1].trim(), m[2] || TODAY, m[3].trim()]); im++; }
+  if (im) ch.push(`Imaging: ${im} report${im > 1 ? 's' : ''}`);
+  /* consent contact */
+  if ((m = new RegExp(`\\b(son|daughter|wife|husband|sister|brother|niece|nephew|mother|father|spouse|partner)[,:]?\\s+(${NAME}(?:\\s+${NAME})?)(?:[^\\d\\n]{0,12}(\\(?\\d{3}\\)?[-. ]\\d{3}[-. ]\\d{4}))?`).exec(text))) {
+    p.sur = { rel: m[1].toLowerCase(), name: m[2], phone: m[3] || (p.sur.name === m[2] ? p.sur.phone : '') }; if (/consent/i.test(text)) p.capacity = 'no';
+    ch.push(`Consent contact: ${p.sur.rel} ${p.sur.name}${p.sur.phone ? ' ' + p.sur.phone : ''}`);
+  }
+  if (/cannot consent|lacks capacity|not consentable/i.test(text)) p.capacity = 'no';
+  else if (/\bconsentable\b|has capacity/i.test(text)) p.capacity = 'yes';
+  else if (isNew && /alert and oriented|A&O\s?x\s?3/i.test(text)) p.capacity = 'yes';
+  if ((m = /(?:discussed with|attending|with)\s+Dr\.?\s+([A-Z][a-zA-Z'’-]+)/.exec(text))) { p.plan.att = m[1]; ch.push(`Attending: Dr. ${m[1]}`); }
+  /* plan: only read from a short dictated plan, or from the reason line of a new consult */
+  const dict = text.length < 700 && !/\bHPI\b|history of present illness/i.test(text) && /\b(plan|will|recommend|schedul|defer|hold(ing)? off|sign(ing|ed)? off|outpatient|consent)/i.test(text);
+  const procSrc = dict ? text : (p.plan.proc === 'tbd' ? p.reason : '');
+  const pk = procSrc ? ((Object.entries(state.custom).find(([, x]) => procSrc.toLowerCase().includes(x.name.toLowerCase())) || [])[0] || (PROC_RX.find(([, re]) => re.test(procSrc)) || [])[0]) : '';
+  const before = JSON.stringify([p.plan.status, p.plan.proc, p.plan.date]);
+  if (pk && pk !== p.plan.proc) { p.plan.proc = pk; p.plan.sed = proc(p).sed; state.usage[pk] = uses(pk) + 1; if (!p.ask) p.ask = lc(proc(p).name); ch.push(`Procedure: ${proc(p).short}`); }
+  if (dict) {
+    const d = planDate(text.replace(/\(?\d{3}\)?[-. ]\d{3}[-. ]\d{4}/g, '').replace(/labs?\s*\(?\d{1,2}\/\d{1,2}\/\d{4}/gi, ''));
+    let st = '';
+    if (/\bsign(ing|ed)?\s+off\b|\boutpatient\b/i.test(text)) { st = 'signedoff'; p.plan.outpatient = /outpatient/i.test(text); }
+    else if (/\bhold(ing)?\s+off\b|\bdefer|not (indicated|recommended) at this time|no (intervention|procedure) at this time/i.test(text)) st = 'deferred';
+    else if (d) st = 'ready';
+    else if (/\bpending\b|once scheduled|scheduling permits|suite availability|next week/i.test(text)) st = 'pending';
+    if (st) { p.plan.status = st; if (st !== 'signedoff') p.plan.outpatient = false; ch.push(`Status: ${STATUS[st]}${p.plan.outpatient ? ' (outpatient)' : ''}`); }
+    if (d && st === 'ready') { p.plan.date = d; ch.push(`Date: ${d}`); }
+    if (st === 'deferred' && (m = /\b((?:given|because|since|as)\s+[^.\n]+)/i.exec(text))) p.plan.comment = m[1].replace(/,?\s*(?:and\s+)?(?:we\s+)?will\b.*$/i, '').trim();
+    const sd = /local only|local anesthe/i.test(text) ? 'Local only' : /\bminimal\b/i.test(text) ? 'Minimal' : /\bmoderate\b/i.test(text) ? 'Moderate' : /\banesthesia\b|\bMAC\b/.test(text) ? 'Anesthesia' : '';
+    if (sd) { p.plan.sed = sd; ch.push(`Sedation: ${sd}`); }
+    if (/to be obtained|needs consent|not consented/i.test(text)) p.plan.consented = false;
+    else if (/\bconsent(ed)?\b[^.\n]{0,20}\b(obtained|signed|done)\b|\bconsented\b/i.test(text)) { p.plan.consented = true; ch.push('Consent obtained'); }
+  }
+  if (before !== JSON.stringify([p.plan.status, p.plan.proc, p.plan.date])) logPlan(p, 'paste');
+  p.sources.push([slot, TODAY, text.length]);
+  state.recent.unshift({ t: stamp(), who: listName(p), slot, text }); state.recent.length = Math.min(state.recent.length, 5);
+  state.book.raw.unshift({ t: stamp(), rid: p.rid, slot, chars: text.length, ids: Object.entries(red.counts).map(([k, n]) => `${n} ${k.toLowerCase()}`).join(', '), text: red.text });
+  if (!ch.length) ch.push('Stored as source text. No structured fields found.');
+  state.filed = { who: listName(p), rid: p.rid, slot, n: red.n, ch, scrub: red.text };
+}
+function logPlan(p, via) { state.book.plans.unshift({ t: stamp(), rid: p.rid, status: p.plan.status, proc: proc(p).short, date: p.plan.date, via }); }
+function logNote(p, kind, text) {
+  const gen = BUILD[state.out](p).split('\n'), set = new Set(gen), now = text.split('\n'), tpl = TEMPLATES.find(t => t.key === state.out);
+  const ver = state.book.notes.filter(n => n.rid === p.rid && n.key === state.out).length + 1;
+  state.book.notes.unshift({ t: stamp(), rid: p.rid, key: state.out, doc: tpl.name, ver, kind, tpl: 'v' + tpl.ver, changed: now.filter(x => !set.has(x)).length, total: now.length, text: redact(text).text, raw: text });
+}
+function autoCopy(id, lead) {
+  const p = cur(), text = el('outText').value, name = OUT.find(o => o[0] === state.out)[1];
+  const last = state.book.notes.find(n => n.rid === p.rid && n.key === state.out);
+  if (!last || last.raw !== text) logNote(p, 'Copied', text);
+  const ok = () => flash(id, `${lead || ''}${name} copied`), no = () => flash(id, 'Copying was blocked. Select the text and copy it.');
+  try { navigator.clipboard.writeText(text).then(ok, no); } catch (e) { no(); }
+}
+function fbRec(t) { const p = cur(), k = p.id + '|' + t.dataset.t; const f = state.ratings[k] || (state.ratings[k] = { r: '', note: '', read: false, rid: p.rid, g: t.dataset.g, text: redact(t.dataset.t).text }); f.when = stamp(); return f; }
+function syncCase(p) {
+  const i = state.caseLog.findIndex(c => c.pid === p.id);
+  if (p.complete && p.scrubbed) {
+    if (i < 0) state.caseLog.unshift({ id: 'c' + Date.now(), pid: p.id, date: p.plan.date || TODAY, proc: proc(p).name, cpt: proc(p).cpt, att: p.plan.att, role: 'First assistant', site: 'Demo Hospital', type: Number(p.age) < 18 ? 'Pediatric' : 'Adult', source: 'From patient', went: '', learned: '' });
+    return 'Added to Case log';
+  }
+  if (i >= 0 && !state.caseLog[i].went && !state.caseLog[i].learned) { state.caseLog.splice(i, 1); return 'Removed from Case log'; }
+  return i >= 0 ? 'Kept in Case log because it has notes' : '';
+}
+
+/* ---------- Rendering ---------- */
+const opt = (val, label, sel) => `<option value="${esc(val)}"${val === sel ? ' selected' : ''}>${esc(label)}</option>`;
+function renderRail() {
+  el('rail').innerHTML = state.patients.map(p => {
+    const o = overview(p);
+    return `<button class="pt s-${p.plan.status}${p.id === state.sel ? ' sel' : ''}" data-pt="${p.id}"><span class="nm">${esc(listName(p))}</span><span class="pr">${esc(proc(p).short)}${p.loc ? ' · ' + esc(p.loc) : ''}</span><span class="row"><span class="pill ${p.plan.status}">${STATUS[p.plan.status]}</span>${p.complete ? '<span class="pill done">✓ Done</span>' : ''}${o.red.length ? `<span class="count red">${o.red.length} flag${o.red.length > 1 ? 's' : ''}</span>` : ''}${o.need.length ? `<span class="count">${o.need.length} needed</span>` : ''}</span></button>`;
+  }).join('');
+}
+function renderFiled() {
+  const f = state.filed, box = el('filed');
+  box.hidden = !f; if (!f) return;
+  box.innerHTML = `<div>Filed to <b>${esc(f.who)}</b> under <b>${esc(f.slot)}</b>. ${f.n} identifier${f.n === 1 ? '' : 's'} replaced before the model step.</div><ul>${f.ch.map(c => `<li>${esc(c)}</li>`).join('')}</ul>
+  <details><summary>What the model would receive</summary><div class="mono">${esc(f.scrub)}</div></details>`;
+}
+let sugIdx = 0;
+function renderSug(q) {
+  const box = el('procSug'), inp = el('f_procq'); if (!box) return;
+  const t = q.trim().toLowerCase(), all = rankedProcs(), rows = all.filter(([, x]) => !t || x.short.toLowerCase().includes(t) || x.name.toLowerCase().includes(t));
+  const exact = all.some(([, x]) => x.short.toLowerCase() === t || x.name.toLowerCase() === t);
+  sugIdx = Math.max(0, Math.min(sugIdx, rows.length - (t && !exact ? 0 : 1)));
+  box.innerHTML = rows.map(([k, x], i) => `<button type="button" role="option" class="sug${i === sugIdx ? ' hi' : ''}" data-pick="${esc(k)}"><span><b>${esc(x.short)}</b>${x.name !== x.short ? `<i>${esc(x.name)}</i>` : ''}</span><em>${x.custom ? 'added by you · ' : ''}${uses(k)} use${uses(k) === 1 ? '' : 's'}</em></button>`).join('') +
+    (t && !exact ? `<button type="button" role="option" class="sug add${rows.length === sugIdx ? ' hi' : ''}" data-addproc="1"><span><b>Add “${esc(q.trim())}”</b><i>saved to your procedure list for next time</i></span></button>` : '') || '<div class="sug none">No procedures yet</div>';
+  box.hidden = false; inp.setAttribute('aria-expanded', 'true');
+  const hi = box.querySelector('.hi'); if (hi && hi.scrollIntoView) hi.scrollIntoView({ block: 'nearest' });
+}
+function closeSug(restore) { const box = el('procSug'), inp = el('f_procq'); if (!box) return; box.hidden = true; inp.setAttribute('aria-expanded', 'false'); if (restore) { const p = cur(); inp.value = p.plan.proc === 'tbd' ? '' : proc(p).short; } }
+function pickProc(key) { const p = cur(); setProc(p, key, 'by hand'); if (!p.ask) p.ask = lc(proc(p).name); state.adjust = true; renderPlan(); renderDerived(); flash('flash0', `Procedure set: ${proc(p).short}`); }
+function planLineText(p) { const pl = p.plan; return [proc(p).short, procActive(p) ? (pl.date || 'date not set') : '', procActive(p) ? `${pl.sed}${pl.sed === 'Local only' ? '' : ' sedation'}` : '', pl.att ? 'Dr. ' + pl.att : 'attending not set', pl.outpatient ? 'outpatient' : ''].filter(Boolean).join(' · '); }
+function renderPlan() {
+  const p = cur(), pl = p.plan, pr = proc(p), l = p.labs;
+  el('planCard').innerHTML = `
+  <div class="card"><div class="head">Status <span class="sub">${esc(listName(p))} · MRN ${esc(v(p.mrn))}${p.age ? ` · ${esc(p.age)} ${esc(p.sex)}` : ''}</span></div>
+    <div class="seg" role="group" aria-label="Status">${ORDER.map(k => `<button class="${k}${pl.status === k ? ' on' : ''}" data-status="${k}" aria-pressed="${pl.status === k}">${STATUS[k]}</button>`).join('')}</div>
+    <p class="planline" id="planLine"></p>
+    <div class="checks">
+      <label><input type="checkbox" id="f_consented" data-f="plan.consented"${pl.consented ? ' checked' : ''}>Consent obtained</label>
+      <label><input type="checkbox" id="f_complete" data-f="complete"${p.complete ? ' checked' : ''}>Procedure complete</label>
+      <label><input type="checkbox" id="f_scrubbed" data-f="scrubbed"${p.scrubbed ? ' checked' : ''}>I scrubbed in</label>
+    </div>
+    <details class="sub" id="adjust"${state.adjust ? ' open' : ''}><summary><span class="chev">▶</span> Adjust plan by hand</summary>
+      <div class="grid">
+        <div class="wide combo"><label for="f_procq">Procedure</label><input id="f_procq" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="procSug" value="${esc(pl.proc === 'tbd' ? '' : pr.short)}" placeholder="Type to search, or type a new one"><div class="clist" id="procSug" role="listbox" hidden></div></div>
+        <label>Date (MM/DD/YYYY)<input id="f_date" data-f="plan.date" value="${esc(pl.date)}"></label>
+        <label>Sedation<select id="f_sed" data-f="plan.sed">${SEDS.map(s => opt(s, s, pl.sed)).join('')}</select></label>
+        <label>Attending (last name)<input id="f_att" data-f="plan.att" value="${esc(pl.att)}"></label>
+        <label class="wide">Reason or extra plan line<input id="f_comment" data-f="plan.comment" value="${esc(pl.comment)}"></label>
+      </div>
+    </details>
+    <details class="sub" id="filedData"${state.showData ? ' open' : ''}><summary><span class="chev">▶</span> Filed data <span class="dim">· ${p.sources.length} source${p.sources.length === 1 ? '' : 's'}</span></summary>
+      <dl class="kv"><dt>Record</dt><dd>${esc(p.rid)}</dd><dt>Location</dt><dd>${esc(v(p.loc))}</dd><dt>Reason</dt><dd>${esc(v(p.reason))}</dd>
+        <dt>Labs</dt><dd>${esc(`Hgb ${v(l.hgb)}, platelets ${v(l.plt)}, Cr ${v(l.cr)} (${v(l.date)})${l.inr ? `, INR ${l.inr} (${v(l.inrDate)})` : ', no INR'}`)}</dd>
+        <dt>Blood thinners</dt><dd>${esc(p.meds.join(', ') || 'None on file')}</dd>
+        <dt>Consent</dt><dd>${esc(p.capacity === 'yes' ? 'Patient can sign' : p.capacity === 'no' ? (p.sur.name ? `${p.sur.rel} ${p.sur.name} ${p.sur.phone}` : 'Cannot consent, no surrogate on file') : 'Capacity not assessed')}</dd>
+        <dt>Exam source</dt><dd>${esc(p.exam.source || 'None')}</dd></dl>
+      ${p.sources.map(s => `<div class="src"><span>${esc(s[0])}</span><span>${esc(s[1])} · ${Number(s[2]).toLocaleString()} chars</span></div>`).join('')}
+    </details>
+  </div>`;
+}
+function renderDerived() {
+  const p = cur(), o = overview(p), F = t => state.ratings[p.id + '|' + t] || {};
+  const sug = [...o.red.map(x => ({ ...x, g: 'Red flag' })), ...o.need.map(x => ({ ...x, g: 'Need' })), ...o.pend.map(x => ({ ...x, g: 'Pending' }))];
+  const read = sug.filter(x => F(x.t).read), show = state.showHid ? sug : sug.filter(x => !F(x.t).read);
+  if (!p.notes) p.notes = [];
+  el('overview').innerHTML = `<div class="head">Overview</div><p class="oblurb">${esc(blurb(p))}</p><ul class="ob">` +
+    show.map(x => { const f = F(x.t), open = state.menu === p.id + '|' + x.t, d = `data-g="${x.g}" data-t="${esc(x.t)}"`;
+      return `<li class="${x.g === 'Red flag' ? 'red' : ''}${f.read ? ' off' : ''}${open || f.r || f.note ? ' has' : ''}"><span class="ot">${esc(x.t)}</span>${f.r ? `<span class="mark">${f.r === 'up' ? '👍' : '👎'}</span>` : ''}${f.note ? '<span class="mark" title="You left a note">✎</span>' : ''}<button class="more" data-more="1" ${d} aria-label="Rate, add a note, or mark read" aria-expanded="${open}">…</button></li>` +
+        (open ? `<li class="fb"><div class="fbrow"><button class="${f.r === 'up' ? 'on' : ''}" data-rate="up" ${d} aria-pressed="${f.r === 'up'}">👍 Useful</button><button class="${f.r === 'down' ? 'on' : ''}" data-rate="down" ${d} aria-pressed="${f.r === 'down'}">👎 Not useful</button><span class="sp"></span><button data-read="1" ${d}>${f.read ? 'Mark unread' : 'Mark read'}</button><button data-more="1" ${d}>Done</button></div><input id="fbNote" data-fb="1" ${d} value="${esc(f.note || '')}" placeholder="Note about this suggestion (stored, does not change the bullet)" aria-label="Note about this suggestion"></li>` : ''); }).join('') +
+    p.notes.map((n, i) => `<li class="mine"><input id="note${i}" data-note="${i}" value="${esc(n)}" aria-label="Note"><button class="x" data-delnote="${i}" aria-label="Remove note">×</button></li>`).join('') +
+    `<li class="mine"><input id="noteNew" placeholder="Add a note, then press Enter" aria-label="New note"></li></ul>` +
+    (read.length ? `<button class="link" data-act="showhid">${state.showHid ? 'Hide' : 'Show'} ${read.length} marked read</button>` : '');
+  el('otabs').innerHTML = OUT.map(([k, t]) => `<button class="otab${k === state.out ? ' active' : ''}" data-out="${k}" role="tab" aria-selected="${k === state.out}">${t}</button>`).join('');
+  const key = p.id + ':' + state.out, gen = BUILD[state.out](p), has = key in state.drafts && state.drafts[key] !== gen;
+  el('outText').value = has ? state.drafts[key] : gen;
+  if (!has) delete state.drafts[key];
+  el('stale').hidden = !has;
+  el('planLine').textContent = planLineText(p);
+  renderRail();
+}
+function renderPatients() { renderFiled(); renderPlan(); renderDerived(); renderChat(); }
+function renderList() {
+  const rows = [...state.patients].sort((a, b) => ORDER.indexOf(a.plan.status) - ORDER.indexOf(b.plan.status));
+  el('listView').innerHTML = `<div class="actions"><div class="head">Workup list <span class="sub">summaries follow each patient's filed data and status</span></div><span class="sp"></span><button class="primary" data-act="copyall">Copy all summaries</button><span class="flash" id="flash2" role="status"></span></div>
+  <div class="legend"><span><i style="background:var(--ok)"></i>Ready</span><span><i style="background:var(--amber)"></i>Pending</span><span><i style="background:var(--bad)"></i>Deferred</span><span><i style="background:#8a8a8a"></i>Signed off</span></div>
+  <div class="card scroll"><table><thead><tr><th></th><th>Patient</th><th>Status</th><th>Brief summary</th><th></th></tr></thead><tbody>${rows.map(p => `<tr><td class="stripe s-${p.plan.status}"></td><td class="num"><b>${esc(listName(p))}</b><br><span style="color:var(--muted)">${esc(v(p.mrn))}</span></td><td><span class="pill ${p.plan.status}">${STATUS[p.plan.status]}</span>${p.complete ? '<br><span class="pill done" style="display:inline-block;margin-top:5px">✓ Done</span>' : ''}</td><td class="blurb">${esc(blurb(p))}</td><td><button class="ghost" data-open="${p.id}">Open</button></td></tr>`).join('')}</tbody></table></div>`;
+}
+const ROLES = ['Primary operator', 'First assistant', 'Observer'];
+function renderCase() {
+  const names = rankedProcs().map(([, x]) => x.name);
+  el('caseView').innerHTML = `<div class="actions"><div class="head">Case log <span class="sub">${state.caseLog.length} case${state.caseLog.length === 1 ? '' : 's'}</span></div><span class="sp"></span><button class="primary" data-act="copycases">Copy as table</button><span class="flash" id="flash3" role="status"></span></div>
+  <div class="card"><div class="head">Add a case by hand</div>
+    <div class="grid">
+      <label>Date<input id="m_date" value="${TODAY}"></label>
+      <label style="grid-column:span 2">Procedure<input id="m_proc" list="procList" placeholder="Start typing"><datalist id="procList">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
+      <label>CPT<input id="m_cpt" placeholder="Fills for known procedures"></label>
+      <label>Attending<input id="m_att"></label>
+      <label>Role<select id="m_role">${ROLES.map(r => opt(r, r, 'First assistant')).join('')}</select></label>
+    </div>
+    <div class="actions" style="margin-top:10px"><button class="ghost" data-act="addcase">Add case</button><span class="flash" id="flash4" role="status"></span></div>
+    <p class="note-sm">Cases also arrive here on their own when you tick both “Procedure complete” and “I scrubbed in” on a patient.</p>
+  </div>
+  ${state.caseLog.map((c, i) => `<div class="case">
+    <div class="top"><b>${esc(c.proc)}</b><span class="meta">${esc(c.date)} · CPT ${esc(c.cpt || '***')} · Dr. ${esc(c.att || '***')} · ${esc(c.site)} · ${esc(c.type)} · ${esc(c.source)}</span><span class="sp" style="flex:1"></span>
+      <select id="role${i}" data-role="${i}" aria-label="Role">${ROLES.map(r => opt(r, r, c.role)).join('')}</select><button class="ghost" data-del="${i}">Remove</button></div>
+    <div class="refl"><label>How the case went<textarea id="went${i}" data-refl="${i}:went" placeholder="Access, what was hard, anything unexpected">${esc(c.went)}</textarea></label>
+      <label>What I learned<textarea id="learn${i}" data-refl="${i}:learned" placeholder="What to do the same or differently next time">${esc(c.learned)}</textarea></label></div>
+  </div>`).join('')}
+  <p class="note-sm">CPT codes are suggestions from the procedure library. Check them before entering a case in the ACGME log.</p>`;
+}
+const SHEETS = [['raw', 'Raw inputs'], ['patients', 'Patients'], ['plans', 'Plan history'], ['notes', 'Note versions'], ['ratings', 'Feedback'], ['procs', 'Procedures'], ['templates', 'Templates'], ['reference', 'Guideline reference']];
+const tbl = (heads, rows, empty) => `<div class="scroll"><table><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${heads.length}" class="dim">${empty}</td></tr>`}</tbody></table></div>`;
+function renderBook() {
+  const B = state.book, s = state.sheet; let body = '';
+  if (s === 'raw') body = tbl(['Filed', 'Record', 'Slot', 'Chars', 'Identifiers replaced', 'Stored text (de-identified)'], B.raw.map(r => [esc(r.t), esc(r.rid), esc(r.slot), Number(r.chars).toLocaleString(), esc(r.ids || ''), `<div class="mono" style="margin:0;max-height:90px">${esc(r.text)}</div>`]), '');
+  else if (s === 'patients') body = tbl(['Record', 'Consulted', 'Service', 'Procedure', 'Bleeding risk', 'Status', 'Complete', 'Scrubbed', 'Sources', 'Open items'], state.patients.map(p => [esc(p.rid), esc(v(p.consulted)), esc(p.service || ''), esc(proc(p).short), proc(p).risk || '', `<span class="pill ${p.plan.status}">${STATUS[p.plan.status]}</span>`, p.complete ? 'Yes' : '', p.scrubbed ? 'Yes' : '', p.sources.length, openCount(p)]), '') + '<p class="note-sm">Names, MRNs and phone numbers are not in this sheet. In the app they sit in a separate key table that links each record number to the patient and is never sent to the model.</p>';
+  else if (s === 'plans') body = tbl(['When', 'Record', 'Status', 'Procedure', 'Date', 'Changed by'], B.plans.map(r => [esc(r.t), esc(r.rid), `<span class="pill ${r.status}">${STATUS[r.status]}</span>`, esc(r.proc), esc(r.date || ''), esc(r.via)]), '');
+  else if (s === 'notes') body = tbl(['When', 'Record', 'Document', 'Version', 'Event', 'Template', 'Lines you changed', 'Stored text (de-identified)'], B.notes.map(r => [esc(r.t), esc(r.rid), esc(r.doc), r.ver, esc(r.kind), esc(r.tpl), `${r.changed} of ${r.total}`, `<div class="mono" style="margin:0;max-height:90px">${esc(r.text)}</div>`]), 'No versions yet. A version is stored each time you copy a note.');
+  else if (s === 'ratings') body = tbl(['When', 'Record', 'Kind', 'Suggestion (de-identified)', 'Rating', 'Your note', 'Read'], Object.values(state.ratings).filter(r => r.r || r.note || r.read).sort((a, b) => b.when.localeCompare(a.when)).map(r => [esc(r.when), esc(r.rid), esc(r.g), esc(r.text), r.r === 'up' ? '👍 Useful' : r.r === 'down' ? '👎 Not useful' : '', esc(redact(r.note || '').text), r.read ? 'Yes' : '']), 'Nothing yet. Open the … on any suggested bullet in a patient’s Overview.') + '<p class="note-sm">In the app the ratings and notes would be fed back into the prompt that writes the Overview.</p>';
+  else if (s === 'procs') body = tbl(['Procedure', 'Short name', 'Times used', 'Bleeding risk', 'Suggested CPT', 'Source'], rankedProcs().map(([k, x]) => [esc(x.name), esc(x.short), uses(k), x.risk || '<span class="dim">not set</span>', esc(x.cpt), x.custom ? `Added by you ${esc(x.added)}` : 'Built in']), 'No procedures yet.') + '<p class="note-sm">Suggestions everywhere are ordered by this count. A procedure counts as used when it is set on a patient, read from a pasted plan, or logged as a case.</p>';
+  else if (s === 'templates') body = tbl(['Template', 'Version', 'Updated', 'Section order', 'Style rules'], TEMPLATES.map(t => [`<b>${esc(t.name)}</b>`, 'v' + t.ver, esc(t.upd), esc(t.body), esc(t.rules)]), '') + '<p class="note-sm">Each stored note version records the template version it was built from, so a later template change can be judged against the edits you made before and after it.</p>';
+  else {
+    const G = GL.bleed;
+    body = `<div class="h2">Bleeding risk and lab thresholds</div><p class="src-line">${esc(G.src)}</p>` +
+      tbl(['Category', 'Procedures', 'INR', 'Platelets', 'Labs', 'Blood thinners'], [['Low', esc(G.lowEx), esc(G.low.inrText), `Transfuse if under ${G.low.plt}`, esc(G.low.labs), esc(G.low.meds)], ['High', esc(G.highEx), esc(G.high.inrText), `Transfuse if under ${G.high.plt}`, esc(G.high.labs), 'Hold as below']], '') +
+      `<div class="h2">Holds before a high-risk procedure</div>` + tbl(['Drug', 'Hold', 'Restart'], Object.entries(G.holds).map(([m, h]) => [esc(m), esc(h.hold), esc(h.restart)]), '') +
+      `<div class="h2">Antibiotic prophylaxis</div><p class="src-line">${esc(GL.abx.src)}. ${esc(GL.abx.timing)}</p>` + tbl(['Procedure', 'Routine prophylaxis', 'Agent', 'Note'], Object.values(PROCS).filter(x => x.risk).map(x => [esc(x.name), { yes: 'Yes', no: 'No', cond: 'Depends', na: 'No entry' }[x.abx.k], esc(x.abx.k === 'no' || x.abx.k === 'na' ? '' : x.abx.agent), esc(x.abx.note)]), '') +
+      `<div class="h2">Fasting before sedation</div><p class="src-line">${esc(GL.npo.src)}</p>` + tbl(['Intake', 'Minimum fast'], GL.npo.rows.map(r => r.map(esc)), '');
+  }
+  el('bookView').innerHTML = `<div class="head">IR workbook <span class="sub">what the backend keeps, separate from the DR data</span></div>
+  <div class="sheets">${SHEETS.map(([k, t]) => `<button class="otab${k === s ? ' active' : ''}" data-sheet="${k}">${t}${k === 'raw' ? ` (${B.raw.length})` : k === 'notes' ? ` (${B.notes.length})` : k === 'ratings' ? ` (${Object.values(state.ratings).filter(r => r.r || r.note || r.read).length})` : ''}</button>`).join('')}</div>
+  <div class="card">${body}</div>`;
+}
+const DR_TABS = [['assist', 'Assist'], ['draft', 'Draft'], ['final', 'Final'], ['review', 'Review']];
+const IR_TABS = [['patients', 'Patients'], ['list', 'List'], ['case-log', 'Case log'], ['workbook', 'Workbook']];
+function renderView() {
+  const ir = state.mode === 'ir';
+  document.querySelectorAll('.mode button').forEach(b => { b.classList.toggle('on', b.dataset.mode === state.mode); b.setAttribute('aria-pressed', b.dataset.mode === state.mode); });
+  el('tabs').innerHTML = ir ? IR_TABS.map(([k, t]) => `<button class="tab${k === state.view ? ' active' : ''}" data-view="${k}">${t}</button>`).join('') : DR_TABS.map(([k, t]) => `<button class="tab${k === state.drView ? ' active' : ''}" data-view="dr-${k}">${t}</button>`).join('');
+  const page = ir ? state.view : (state.drView === 'assist' ? 'dr-assist' : 'dr');
+  if (!ir) el('drName').textContent = DR_TABS.find(x => x[0] === state.drView)[1];
+  document.querySelectorAll('.page').forEach(s => s.classList.toggle('active', s.id === 'page-' + page));
+  const mini = ir || state.drView !== 'assist';
+  el('chatFab').hidden = !mini; el('chatPanel').hidden = !mini || !state.chatOpen;
+  renderChat();
+  if (!ir) return;
+  ({ patients: renderPatients, list: renderList, 'case-log': renderCase, workbook: renderBook })[state.view]();
+}
+function flash(id, msg) { const f = el(id); if (!f) return; f.textContent = msg; clearTimeout(flash.t); flash.t = setTimeout(() => { f.textContent = ''; }, 2400); }
+function copy(text, id) {
+  const done = () => flash(id, 'Copied');
+  const fallback = () => { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); done(); } catch (e) { flash(id, 'Select the text and copy it'); } t.remove(); };
+  try { navigator.clipboard.writeText(text).then(done, fallback); } catch (e) { fallback(); }
+}
+function setPath(obj, path, val) { const k = path.split('.'); const last = k.pop(); let o = obj; k.forEach(x => { o = o[x]; }); o[last] = val; }
+
+
+/* ---------- Chat about the open patient (context is de-identified before it leaves the page) ---------- */
+const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const askClaude = (window.claude && window.claude.use) ? window.claude.use('sample').catch(() => null) : Promise.resolve(null);
+const CHIPS = ['Is this patient ready?', 'What is still missing?', 'What is on the schedule?', 'What changed in the last paste?'];
+function chatContext(p) {
+  const G = GL.bleed, sched = state.patients.filter(x => x.plan.status === 'ready' && x.plan.date).sort((a, b) => parseD(a.plan.date) - parseD(b.plan.date));
+  const R = readiness(p).map(i => `- ${i.t}${i.d ? ' (' + i.d + ')' : ''}${i.r ? ' [' + i.r + ']' : ''}`), C = toConfirm(p).map(c => `- ${c.conflict ? 'CONFLICT: ' : ''}${c.t}`);
+  return [`TODAY: ${TODAY} (${WD[parseD(TODAY).getDay()]})`, '',
+    '=== OPEN PATIENT ===', `Status: ${STATUS[p.plan.status]}${p.plan.outpatient ? ' (outpatient plan)' : ''}. Procedure complete: ${p.complete ? 'yes' : 'no'}. Resident scrubbed in: ${p.scrubbed ? 'yes' : 'no'}.`,
+    consultNote(p).replace(SIG, '').trim(), '', 'Resident\'s own notes on this patient:', ...((p.notes || []).length ? p.notes.map(n => '- ' + n) : ['- none']), '', 'Readiness check:', ...R, '', 'Still to confirm:', ...(C.length ? C : ['- nothing']), '',
+    '=== SCHEDULE (status Ready, by date) ===', ...(sched.length ? sched.map(x => `- ${x.plan.date} (${WD[parseD(x.plan.date).getDay()]}): ${listName(x)}, ${proc(x).name}, ${x.plan.sed} sedation, ${x.plan.att ? 'Dr. ' + x.plan.att : 'attending not set'}, consent ${x.plan.consented ? 'obtained' : 'not yet obtained'}${x.complete ? ', DONE' : ''}`) : ['- nothing scheduled']), '',
+    '=== WORKUP LIST (all patients) ===', ...state.patients.map(x => `- [${STATUS[x.plan.status]}${x.complete ? ', done' : ''}] ${blurb(x)}`), '',
+    '=== RECENTLY ENTERED (newest first) ===', ...(state.recent.length ? state.recent.map(r => `--- ${r.t}, filed to ${r.who} under ${r.slot}:\n${r.text}`) : ['- nothing entered this session']), '',
+    '=== GUIDELINE REFERENCE ===', `Bleeding risk (${G.ref}). Low risk: INR ${G.low.inrText}, transfuse platelets under ${G.low.plt}, ${G.low.labs.toLowerCase()}, do not withhold blood thinners. High risk: INR ${G.high.inrText}, transfuse platelets under ${G.high.plt}, ${G.high.labs}.`,
+    'Holds before a high-risk procedure: ' + Object.entries(G.holds).map(([m, h]) => `${m} ${h.hold} (restart ${h.restart.toLowerCase()})`).join('; ') + '.',
+    `Antibiotics (${GL.abx.ref}): ` + Object.values(PROCS).filter(x => x.risk).map(x => `${x.short}: ${x.abx.note}${x.abx.k === 'yes' ? ' ' + x.abx.agent : ''}`).join(' | '),
+    `Fasting (${GL.npo.ref}): ${GL.npo.text}.`].join('\n');
+}
+const DR_CHIPS = ['Differential for a ring-enhancing brain lesion', 'Fleischner follow-up for a 7 mm solid nodule', 'Tighten this impression'];
+const DR_SCANS = [
+  { id: 's1', label: 'CT abdomen pelvis w/ contrast · today 11:42', text: 'FINDINGS: Dilated appendix measuring 11 mm with wall enhancement and periappendiceal fat stranding. No abscess or free air. IMPRESSION: Acute uncomplicated appendicitis.' },
+  { id: 's2', label: 'CT head w/o contrast · today 10:15', text: 'FINDINGS: No acute intracranial hemorrhage, mass effect or midline shift. Mild chronic small vessel ischemic change. IMPRESSION: No acute intracranial abnormality.' },
+  { id: 's3', label: 'Chest X-ray, 2 views · today 09:30', text: 'FINDINGS: Right lower lobe airspace opacity. No pleural effusion or pneumothorax. IMPRESSION: Right lower lobe pneumonia in the appropriate clinical setting.' },
+  { id: 's4', label: 'MRI lumbar spine w/o contrast · yesterday 16:05', text: 'FINDINGS: L4-L5 broad-based disc bulge with moderate bilateral neural foraminal narrowing. No high-grade canal stenosis. IMPRESSION: Degenerative change most pronounced at L4-L5.' }
+];
+const chatKey = () => state.mode === 'ir' ? cur().id : 'dr';
+function fillLog(box, log, empty) {
+  box.textContent = '';
+  if (!log.length) { const d = document.createElement('div'); d.className = 'cempty'; d.textContent = empty; box.appendChild(d); }
+  log.forEach(m => { const d = document.createElement('div'); d.className = 'cmsg ' + m.role; d.textContent = m.text; box.appendChild(d); });
+  box.scrollTop = box.scrollHeight;
+}
+function renderChat() {
+  const ir = state.mode === 'ir', log = state.chat[chatKey()] || [], chips = ir ? CHIPS : DR_CHIPS;
+  if (ir) { const rank = id => { const i = state.opened.indexOf(id); return i < 0 ? 999 : i; };
+    el('chatPt').innerHTML = [...state.patients].sort((a, b) => rank(a.id) - rank(b.id)).map(x => opt(x.id, `${listName(x)} · ${STATUS[x.plan.status]}`, state.sel)).join(''); }
+  else { const html = opt('', 'No report referenced', state.drRef) + DR_SCANS.map(x => opt(x.id, x.label, state.drRef)).join(''); el('chatPt').innerHTML = html; el('assistRef').innerHTML = html; }
+  el('chatSub').textContent = ir ? 'also sees the list, the schedule and recent pastes' : 'Assist conversation · pick a recent scan to refer to';
+  fillLog(el('chatLog'), log, ir ? 'Ask about this patient, the list, the schedule, or what you just pasted. Names, MRNs, phone numbers and dates are swapped for tokens before the question is sent, then put back in the answer.' : 'This is the Assist conversation in a smaller box. Anything asked here shows up on the Assist tab, and the other way round.');
+  const html = chips.map(c => `<button class="link" data-chip="${esc(c)}">${esc(c)}</button>`).join('');
+  el('chatChips').innerHTML = html; el('chatChips').hidden = log.length > 0;
+  if (!ir) { fillLog(el('assistLog'), state.chat.dr || [], 'Ask a question. This demo keeps Assist to a plain conversation. Your Generate Report panel and quick actions are not rebuilt here.'); el('assistChips').innerHTML = html; el('assistChips').hidden = log.length > 0; }
+}
+let chatBusy = false;
+async function ask(q) {
+  q = q.trim(); if (!q || chatBusy) return;
+  const key = chatKey(), ir = state.mode === 'ir', p = cur(), log = state.chat[key] || (state.chat[key] = []);
+  const history = log.slice(-6).map(m => `${m.role === 'user' ? (ir ? 'RESIDENT' : 'RADIOLOGIST') : 'ASSISTANT'}: ${m.text}`).join('\n');
+  log.push({ role: 'user', text: q }); const reply = { role: 'bot', text: 'Thinking…' }; log.push(reply);
+  chatBusy = true; el('chatIn').value = ''; el('assistIn').value = ''; renderChat();
+  const head = ir ? ['You are the assistant inside an interventional radiology resident\'s workflow tool. Answer the resident\'s question using only the data below. If the data does not contain the answer, say so in one sentence. Do not invent values.',
+    'Be brief: one to four sentences, or a short list with one item per line. Plain text only, no markdown.',
+    'Identifiers have been replaced with tokens such as [PATIENT_1], [MRN_1], [PHYSICIAN_1], [CONTACT_1], [PHONE_1]. Dates are tokens such as [DAY+3], meaning 3 days after today, and [DAY+0] is today. Copy tokens exactly, brackets included, and never guess what they stand for.', '', chatContext(p)]
+    : ['You are the Assist tab of a diagnostic radiology dictation app, answering a radiology resident. Give a direct, practical answer a radiologist can use at the workstation. Be brief: a few sentences or a short list with one item per line. Plain text only, no markdown.',
+      'Any identifiers have been replaced with tokens such as [PATIENT_1], [MRN_1] or [DATE_1]. Copy tokens exactly and never guess what they stand for.',
+      ...(DR_SCANS.some(x => x.id === state.drRef) ? ['', '=== REFERENCED REPORT (' + DR_SCANS.find(x => x.id === state.drRef).label.split(' · ')[0] + ') ===', DR_SCANS.find(x => x.id === state.drRef).text] : [])];
+  const prompt = [...head, '', history ? '=== CONVERSATION SO FAR ===\n' + history + '\n' : '', '=== QUESTION ===', q].join('\n');
+  const red = redact(prompt, { days: ir }), paint = t => { reply.text = rehydrate(t, red.dict); if (chatKey() === key) renderChat(); };
+  try {
+    const sample = await askClaude;
+    if (!sample) paint('The assistant is not available in this view. Open the artifact in Claude and allow it to ask Claude.');
+    else { const r = await sample(red.text, { cache: false, onText: ({ text }) => { if (text) paint(text); } }); paint(r.text || 'No answer came back.'); }
+  } catch (e) {
+    paint(e && e.code === 'not_granted' ? 'Claude access was not allowed for this page, so the assistant is off.' : e && e.code === 'rate_limited' ? 'Rate limit reached. Try again in a minute.' : 'Could not get an answer. Try again.');
+  }
+  chatBusy = false;
+}
+
+/* ---------- Events ---------- */
+document.addEventListener('click', e => {
+  const t = e.target.closest('button'); if (!t || t.disabled) return;
+  if (t.id === 'chatFab' || t.id === 'chatClose') { state.chatOpen = !state.chatOpen; el('chatPanel').hidden = !state.chatOpen; el('chatFab').setAttribute('aria-expanded', state.chatOpen); if (state.chatOpen) { renderChat(); el('chatIn').focus(); } return; }
+  if (t.dataset.chip) { ask(t.dataset.chip); return; }
+  if (t.id === 'chatSend') { ask(el('chatIn').value); return; }
+  if (t.id === 'assistSend') { ask(el('assistIn').value); return; }
+  if (t.dataset.mode) { location.hash = t.dataset.mode === 'dr' ? 'dr-' + state.drView : state.view; return; }
+  if (t.dataset.view) { location.hash = t.dataset.view; return; }
+  if (t.dataset.pt) { openPt(t.dataset.pt); state.filed = null; renderPatients(); return; }
+  if (t.dataset.open) { openPt(t.dataset.open); state.filed = null; location.hash = 'patients'; return; }
+  if (t.dataset.more) { const k = cur().id + '|' + t.dataset.t; state.menu = state.menu === k ? null : k; renderDerived(); if (state.menu) el('fbNote').focus(); return; }
+  if (t.dataset.rate) { const f = fbRec(t); f.r = f.r === t.dataset.rate ? '' : t.dataset.rate; renderDerived(); return; }
+  if (t.dataset.read) { const f = fbRec(t); f.read = !f.read; state.menu = null; renderDerived(); return; }
+  if (t.dataset.pick) { pickProc(t.dataset.pick); return; }
+  if (t.dataset.addproc) { pickProc(addProc(el('f_procq').value)); return; }
+  if (t.dataset.out) { if (e.detail >= 2 && t.dataset.out === state.out) autoCopy('flash'); else { state.out = t.dataset.out; renderDerived(); } return; }
+  if (t.dataset.sheet) { state.sheet = t.dataset.sheet; renderBook(); return; }
+  if (t.dataset.sample) { el('paste').value = SAMPLES[t.dataset.sample]; el('paste').focus(); return; }
+  if (t.dataset.status) { const p = cur(); if (p.plan.status !== t.dataset.status) { p.plan.status = t.dataset.status; if (t.dataset.status !== 'signedoff') p.plan.outpatient = false; logPlan(p, 'status button'); } renderPlan(); renderDerived(); return; }
+  if (t.dataset.del !== undefined) { const c = state.caseLog[+t.dataset.del]; const p = c && state.patients.find(x => x.id === c.pid); if (p) p.scrubbed = false; state.caseLog.splice(+t.dataset.del, 1); renderCase(); return; }
+  if (t.dataset.delnote !== undefined) { cur().notes.splice(+t.dataset.delnote, 1); renderDerived(); return; }
+  const p = cur(), a = t.dataset.act;
+  if (a === 'showhid') { state.showHid = !state.showHid; renderDerived(); return; }
+  if (a === 'file') {
+    const raw = el('paste').value; if (!raw.trim()) { flash('flash0', 'Nothing to file'); return; }
+    fileText(raw); el('paste').value = ''; renderPatients(); flash('flash0', 'Filed');
+  }
+  else if (a === 'regen') { delete state.drafts[p.id + ':' + state.out]; renderDerived(); }
+  else if (a === 'copyall') copy([...state.patients].sort((x, y) => ORDER.indexOf(x.plan.status) - ORDER.indexOf(y.plan.status)).map(blurb).join('\n\n'), 'flash2');
+  else if (a === 'copycases') copy(['Date\tProcedure\tCPT\tAttending\tRole\tSite\tPatient type\tHow it went\tWhat I learned', ...state.caseLog.map(c => [c.date, c.proc, c.cpt, c.att, c.role, c.site, c.type, c.went, c.learned].map(x => String(x || '').replace(/\s+/g, ' ')).join('\t'))].join('\n'), 'flash3');
+  else if (a === 'addcase') {
+    const name = el('m_proc').value.trim(); if (!name) { flash('flash4', 'Enter the procedure'); return; }
+    const key = addProc(name), lib = allProcs()[key]; state.usage[key] = uses(key) + 1;
+    state.caseLog.unshift({ id: 'c' + Date.now(), pid: null, date: el('m_date').value.trim() || TODAY, proc: name, cpt: el('m_cpt').value.trim() || (lib ? lib.cpt : ''), att: el('m_att').value.trim(), role: el('m_role').value, site: 'Demo Hospital', type: 'Adult', source: 'Manual', went: '', learned: '' });
+    renderCase(); flash('flash4', lib.custom && uses(key) === 1 ? 'Added, and the procedure is saved for next time' : 'Added');
+  }
+});
+function onField(e) {
+  const t = e.target;
+  if (t.id === 'noteNew') return;
+  if (t.dataset.fb) { fbRec(t).note = t.value; return; }
+  if (t.dataset.note !== undefined) { cur().notes[+t.dataset.note] = t.value; return; }
+  if (t.id === 'f_procq') { sugIdx = 0; renderSug(t.value); return; }
+  if (t.id === 'assistRef' || (t.id === 'chatPt' && state.mode === 'dr')) { state.drRef = t.value; renderChat(); return; }
+  if (t.id === 'chatPt') { openPt(t.value); state.filed = null; renderView(); return; }
+  const p = cur();
+  if (t.id === 'outText') { state.drafts[p.id + ':' + state.out] = t.value; el('stale').hidden = t.value === BUILD[state.out](p); return; }
+  if (t.id === 'm_proc') { const lib = Object.values(allProcs()).find(x => x.name.toLowerCase() === t.value.trim().toLowerCase()); if (lib && !el('m_cpt').value) el('m_cpt').value = lib.cpt; return; }
+  if (t.dataset.f) {
+    const f = t.dataset.f;
+    setPath(p, f, t.type === 'checkbox' ? t.checked : t.value);
+    if (f === 'complete' || f === 'scrubbed') { const msg = syncCase(p); if (msg) flash('flash0', msg); }
+    if (t.tagName === 'SELECT' || t.type === 'checkbox') renderPlan();
+    renderDerived();
+  } else if (t.dataset.conf !== undefined) { const d = state.conf[p.id] || (state.conf[p.id] = []); if (t.checked) d.push(t.dataset.conf); else state.conf[p.id] = d.filter(x => x !== t.dataset.conf); renderDerived(); }
+  else if (t.dataset.role !== undefined) state.caseLog[+t.dataset.role].role = t.value;
+  else if (t.dataset.refl) { const [i, k] = t.dataset.refl.split(':'); state.caseLog[+i][k] = t.value; }
+}
+document.addEventListener('focusin', e => { if (e.target.id === 'f_procq') { e.target.select(); sugIdx = 0; renderSug(''); } });
+document.addEventListener('focusout', e => { if (e.target.dataset && e.target.dataset.note !== undefined && !e.target.value.trim()) { cur().notes.splice(+e.target.dataset.note, 1); renderDerived(); } });
+document.addEventListener('focusout', e => { if (e.target.id === 'f_procq') setTimeout(() => { if (document.activeElement !== el('f_procq')) closeSug(true); }, 150); });
+document.addEventListener('mousedown', e => { if (e.target.closest && e.target.closest('.clist')) e.preventDefault(); });
+document.addEventListener('keydown', e => {
+  if (e.target.id === 'fbNote' && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); state.menu = null; renderDerived(); return; }
+  if (e.target.id === 'noteNew' && e.key === 'Enter') { e.preventDefault(); const val = e.target.value.trim(); if (val) { const p = cur(); (p.notes || (p.notes = [])).push(val); renderDerived(); el('noteNew').focus(); } return; }
+  if (e.target.dataset && e.target.dataset.note !== undefined && e.key === 'Enter') { e.preventDefault(); el('noteNew').focus(); return; }
+  if (e.target.id === 'f_procq') {
+    const n = el('procSug').querySelectorAll('button').length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); sugIdx = (sugIdx + (e.key === 'ArrowDown' ? 1 : n - 1)) % Math.max(n, 1); const q = e.target.value; renderSug(q === (cur().plan.proc === 'tbd' ? '' : proc(cur()).short) ? '' : q); }
+    else if (e.key === 'Enter') { e.preventDefault(); const b = el('procSug').querySelector('.hi') || el('procSug').querySelector('button'); if (b) b.click(); }
+    else if (e.key === 'Escape') { closeSug(true); e.target.blur(); }
+    return;
+  } if ((e.target.id === 'chatIn' || e.target.id === 'assistIn') && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(e.target.value); }
+});
+const isToggle = t => t.tagName === 'SELECT' || t.type === 'checkbox';
+document.addEventListener('input', e => { if (!isToggle(e.target)) onField(e); });
+document.addEventListener('change', e => { if (isToggle(e.target)) onField(e); });
+document.addEventListener('toggle', e => { if (e.target.id === 'adjust') state.adjust = e.target.open; if (e.target.id === 'filedData') state.showData = e.target.open; }, true);
+const VIEWS = IR_TABS.map(x => x[0]);
+function route() {
+  const h = location.hash.slice(1);
+  if (h === 'dr' || h.startsWith('dr-')) { state.mode = 'dr'; const k = h.slice(3); if (DR_TABS.some(x => x[0] === k)) state.drView = k; } else { state.mode = 'ir'; if (VIEWS.includes(h)) state.view = h; }
+  renderView();
+}
+addEventListener('hashchange', route);
+function start(saved) {
+  if (saved && Array.isArray(saved.patients) && saved.patients.length && saved.book && saved.chat && saved.usage && saved.ratings) state = Object.assign(state, saved);
+  route();
+}
+window.claude?.hot?.snapshot?.(() => state);
+window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
+</script>
+</body>
+</html>

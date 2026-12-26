@@ -56,6 +56,37 @@
             display: flex; align-items: center; padding: 16px 0; white-space: nowrap;
             cursor: pointer;
         }
+        /* ---------- Corner chat ---------- */
+        .mini-fab { position: fixed; right: 22px; bottom: calc(22px + env(safe-area-inset-bottom, 0px)); width: 52px; height: 52px; border-radius: 50%; border: none; background: #e0e0e0; color: #1a1a1a; cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.5); display: grid; place-items: center; z-index: 40; }
+        .mini-fab:hover { background: #ffffff; }
+        .mini-fab[hidden], .mini-panel[hidden] { display: none; }
+        .mini-panel { position: fixed; right: 22px; bottom: calc(86px + env(safe-area-inset-bottom, 0px)); width: 370px; max-width: calc(100vw - 28px); height: min(520px, calc(100vh - 150px)); background: #222222; border: 1px solid #404040; border-radius: 14px; box-shadow: 0 12px 40px rgba(0,0,0,.6); display: flex; flex-direction: column; z-index: 40; overflow: hidden; }
+        .mini-head { display: flex; align-items: center; gap: 10px; padding: 11px 12px 11px 14px; border-bottom: 1px solid #333333; background: #1f1f1f; }
+        .mini-head > div { flex: 1; min-width: 0; }
+        .mini-head select { display: block; width: 100%; font-size: 13px; font-weight: 600; padding: 5px 8px; margin-bottom: 4px; background: #2a2a2a; }
+        .mini-head span { font-size: 11.5px; color: #909090; }
+        .mini-head button { background: none; border: none; color: #909090; font-size: 18px; line-height: 1; cursor: pointer; padding: 4px 6px; }
+        .mini-head button:hover { color: #ffffff; }
+        .mini-log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+        .mini-empty { font-size: 12.5px; color: #707070; line-height: 1.5; }
+        .mini-log .message { margin-bottom: 0; gap: 0; animation: none; }
+        .mini-log .message-content { max-width: 90%; padding: 8px 11px; border-radius: 12px; font-size: 13px; line-height: 1.45; }
+        .mini-log .user .message-content { border-radius: 12px 12px 4px 12px; }
+        .mini-log .assistant .message-content { border-radius: 12px 12px 12px 4px; }
+        .mini-log .feedback-bar { gap: 6px; }
+        .mini-log .fb-comment { min-width: 90px; }
+        .mini-form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid #333333; align-items: flex-end; }
+        .mini-form textarea { flex: 1; resize: none; height: 38px; max-height: 110px; font-size: 13px; background: #1c1c1c; scrollbar-width: none; }
+        @media (max-width: 768px) { .mini-fab { right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); } .mini-panel { right: 14px; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); } }
+
+        /* DR | IR: swaps the whole tab set (two workspaces, one login) */
+        .mode-switch { display: flex; align-self: center; flex-shrink: 0; border: 1px solid #404040; border-radius: 8px; overflow: hidden; }
+        .mode-switch button { background: none; border: none; padding: 6px 14px; font-size: 12.5px; font-weight: 700; letter-spacing: 0.04em; color: #909090; cursor: pointer; font-family: inherit; }
+        .mode-switch button:hover { color: #d0d0d0; }
+        .mode-switch button.on { background: #e0e0e0; color: #1a1a1a; }
+        @media (max-width: 768px) { .header { gap: 10px; } .mode-switch button { padding: 5px 9px; } }
+        .settings-group { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #909090; margin: 10px 2px -6px; }
+        .settings-group:first-child { margin-top: 0; }
         .tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; margin-left: auto; }
         .tabs::-webkit-scrollbar { display: none; }
         .tab {
@@ -276,58 +307,13 @@
         .ref-item .ri-tag.final { color: #28a745; border-color: rgba(40, 167, 69, 0.5); }
         .ref-item .ri-tag.active { color: #e0a832; border-color: rgba(224, 168, 50, 0.5); }
         .ref-empty { padding: 18px 10px; font-size: 12px; color: #707070; text-align: center; }
-        /* ---------- IR: source slots → note ---------- */
-        .ir-page { flex: 1; overflow-y: auto; padding: 20px 24px 28px; }
-        .ir-inner { max-width: 1400px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
-        .ir-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-        .ir-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-        .ir-bar select { flex: 1 1 180px; min-width: 0; background: #2a2a2a; }
-        .ir-head { display: flex; align-items: baseline; gap: 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: #909090; text-transform: uppercase; margin-top: 4px; }
-        .ir-head .ir-sub { font-weight: 400; letter-spacing: 0; text-transform: none; color: #707070; font-size: 12px; }
-        .ir-slot { border: 1px solid #333333; border-radius: 10px; background: #222222; }
-        .ir-slot-head {
-            width: 100%; display: flex; align-items: center; gap: 8px;
-            background: none; border: none; cursor: pointer; text-align: left;
-            padding: 10px 12px; color: #d0d0d0; font-size: 13px; font-weight: 600;
-        }
-        .ir-slot-head .chev { color: #707070; font-size: 10px; width: 10px; transition: transform 0.15s; }
-        .ir-slot.open .ir-slot-head .chev { transform: rotate(90deg); }
-        .ir-slot-head .ir-fill { margin-left: auto; font-weight: 400; font-size: 11px; color: #707070; }
-        .ir-slot.filled .ir-slot-head .ir-fill { color: #9ec79e; }
-        .ir-slot-body { display: none; padding: 0 12px 12px; flex-direction: column; gap: 8px; }
-        .ir-slot.open .ir-slot-body { display: flex; }
-        .ir-paste { position: relative; }
-        .ir-paste textarea { width: 100%; box-sizing: border-box; min-height: 110px; max-height: 420px; resize: vertical; font-size: 13px; }
-        .ir-paste .ir-remove { position: absolute; top: 6px; right: 6px; background: #333; border: none; color: #a0a0a0; border-radius: 6px; width: 22px; height: 22px; cursor: pointer; line-height: 1; }
-        .ir-paste .ir-remove:hover { background: #5a3535; color: #e0b0b0; }
-        .ir-add { align-self: flex-start; background: none; border: none; color: #909090; font-size: 12px; cursor: pointer; padding: 2px 0; }
-        .ir-add:hover { color: #e0e0e0; }
-        .ir-instruction { width: 100%; box-sizing: border-box; min-height: 44px; resize: vertical; font-size: 13px; }
-        .ir-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-        .ir-empty { border: 1px dashed #383838; border-radius: 10px; padding: 28px 20px; color: #808080; font-size: 13px; line-height: 1.6; }
-        .ir-part { border: 1px solid #333333; border-radius: 10px; background: #222222; padding: 12px; }
-        .ir-part-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: #909090; }
-        .ir-part-head .spacer { flex: 1; }
-        .ir-part-head .ir-meta { font-weight: 400; letter-spacing: 0; color: #707070; font-size: 11px; }
-        .ir-note { width: 100%; box-sizing: border-box; min-height: 300px; resize: vertical; font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; background: #1c1c1c; }
-        .ir-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.55; color: #d0d0d0; }
-        .ir-list li + li { margin-top: 4px; }
-        .ir-part.warn { border-color: #6a5a2a; }
-        .ir-part.warn .ir-part-head { color: #d8b866; }
-        .ir-part.alert { border-color: #7a3a3a; }
-        .ir-part.alert .ir-part-head { color: #e08a8a; }
-        .ir-none { font-size: 13px; color: #808080; }
-        .ir-revise { display: flex; gap: 8px; }
-        .ir-revise input { flex: 1; min-width: 0; font-size: 13px; }
+        /* ---------- IR: wide tabs and the Settings template editor (the workspace itself is styled in ir-app.css) ---------- */
+        .ir-wide { flex: 1; overflow-y: auto; padding: 18px 22px 28px; }
+        .ir-wide-inner { max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
         .ir-tpl-form { display: flex; flex-direction: column; gap: 10px; }
         .ir-tpl-form label { font-size: 12px; color: #909090; display: flex; flex-direction: column; gap: 5px; }
         .ir-tpl-form textarea { width: 100%; box-sizing: border-box; resize: vertical; font-size: 12.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.5; }
         .ir-tpl-form select, .ir-tpl-form input { max-width: 400px; }
-        @media (max-width: 900px) {
-            .ir-inner { grid-template-columns: 1fr; }
-            .ir-page { padding: 14px 14px 24px; }
-            .ir-note { min-height: 220px; }
-        }
         .prefs-text { width: 100%; box-sizing: border-box; min-height: 170px; resize: vertical; font-size: 13px; }
 
         /* Chat is the one place a max-width helps readability — the page itself
@@ -1015,17 +1001,21 @@
             #reportList .rr-grade { grid-area: grade; justify-self: end; }
         }
     </style>
+    <link rel="stylesheet" href="ir-app.css">
 </head>
 <body>
     <div class="container">
         <div class="header">
-            <h1 id="homeLink" role="link" tabindex="0" title="Go to Assist">Flow Dictation</h1>
-            <nav class="tabs">
+            <h1 id="homeLink" role="link" tabindex="0" title="Home">Flow Dictation</h1>
+            <div class="mode-switch" id="modeSwitch" role="group" aria-label="Specialty">
+                <button type="button" data-mode="dr" class="on" aria-pressed="true" title="Diagnostic radiology">DR</button>
+                <button type="button" data-mode="ir" aria-pressed="false" title="Interventional radiology">IR</button>
+            </div>
+            <nav class="tabs" id="tabStrip" aria-label="Views">
                 <button class="tab active" data-page="assist">Assist</button>
                 <button class="tab" data-page="draft">Draft</button>
                 <button class="tab" data-page="final">Final</button>
                 <button class="tab" data-page="review">Review</button>
-                <button class="tab" data-page="ir">IR</button>
             </nav>
             <div class="header-menu" id="headerMenu">
                 <button class="header-menu-btn" id="menuToggle" aria-label="Menu" aria-expanded="false">
@@ -1353,48 +1343,11 @@
              lives in this page's memory only: nothing is written to the server,
              to localStorage/sessionStorage, or restored by the browser (fields are
              autocomplete=off and wiped on pageshow). Leaving the tab clears it. -->
-        <section id="page-ir" class="page">
-            <div class="ir-page">
-                <div class="ir-inner">
-                    <div class="ir-col">
-                        <div class="ir-bar">
-                            <select id="irDocType" aria-label="Document type"></select>
-                            <select id="irVariant" aria-label="Procedure" hidden></select>
-                            <button class="ghost danger" id="irClearBtn" title="Wipe every source, the instruction and the output">Clear all</button>
-                        </div>
-                        <div class="ir-head">Source materials <span class="ir-sub">Session only — nothing here is saved. Empty slots are ignored.</span></div>
-                        <div id="irSlots" class="ir-col"></div>
-                        <div class="ir-head">Instruction <span class="ir-sub">optional</span></div>
-                        <textarea id="irInstruction" class="ir-instruction" rows="1" autocomplete="off" spellcheck="true" placeholder="e.g. holding off given septic shock · attending Dr. …"></textarea>
-                        <div class="ir-actions">
-                            <button class="primary" id="irGenerateBtn">Generate</button>
-                            <span class="status" id="irStatus"></span>
-                        </div>
-                    </div>
-                    <div class="ir-col" id="irOutput">
-                        <div class="ir-empty" id="irEmpty">Paste what you have into the slots, pick the document type, and Generate. The note comes back ready to paste into Epic, with a list of what to confirm and any conflicts between your sources. Unknown values are *** so F2 jumps to them.</div>
-                        <div id="irResult" class="ir-col" hidden>
-                            <div class="ir-part">
-                                <div class="ir-part-head"><span>NOTE</span><span class="ir-meta" id="irMeta"></span><span class="spacer"></span><button class="ghost" id="irCopyBtn">Copy</button></div>
-                                <textarea id="irNote" class="ir-note" autocomplete="off" spellcheck="false" aria-label="Note"></textarea>
-                                <div class="ir-revise" style="margin-top:10px">
-                                    <input id="irReviseText" autocomplete="off" placeholder="Revise: say what to change…" aria-label="Revision instruction">
-                                    <button class="ghost" id="irReviseBtn">Revise</button>
-                                </div>
-                            </div>
-                            <div class="ir-part" id="irConfirmPart">
-                                <div class="ir-part-head"><span>TO CONFIRM</span></div>
-                                <div id="irConfirm"></div>
-                            </div>
-                            <div class="ir-part" id="irDiscPart">
-                                <div class="ir-part-head"><span>DISCREPANCIES</span></div>
-                                <div id="irDisc"></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </section>
+        <section id="page-ir-patients" class="page irw"><div class="irw-patients" id="irPatientsView" data-ir-host></div></section>
+
+        <section id="page-ir-list" class="page irw"><div class="ir-wide"><div class="ir-wide-inner" id="irListView" data-ir-host></div></div></section>
+        <section id="page-ir-case-log" class="page irw"><div class="ir-wide"><div class="ir-wide-inner" id="irCaseView" data-ir-host></div></div></section>
+        <section id="page-ir-workbook" class="page irw"><div class="ir-wide"><div class="ir-wide-inner" id="irBookView" data-ir-host></div></div></section>
 
         <!-- ================= PAGE 5: PROFILE (header menu) ================= -->
         <section id="page-profile" class="page">
@@ -1445,6 +1398,7 @@
                             <span class="hint" style="margin:0">Features and models are still changing; expect rough edges.</span>
                         </div>
                     </div>
+                    <div class="settings-group">DR</div>
                     <div class="account-card">
                         <h3>Assist preferences</h3>
                         <p class="hint">Standing instructions applied to every Assist response. Keep them general — no patient details; anything that looks like an identifier is refused.</p>
@@ -1454,6 +1408,7 @@
                             <span class="status" id="prefsStatus"></span>
                         </div>
                     </div>
+                    <div class="settings-group">IR</div>
                     <div class="account-card">
                         <h3>IR note templates</h3>
                         <p class="hint">One record per IR document type: section order, fixed stock phrases, and style rules. Text in &lt;angle brackets&gt; tells the model what goes there; everything else is reproduced as written. Changes apply to the next note. No patient details — anything that looks like an identifier is refused.</p>
@@ -1470,6 +1425,41 @@
                             </div>
                         </div>
                     </div>
+                    <div class="account-card">
+                        <h3>Procedures you added</h3>
+                        <p class="hint">A procedure typed into the IR procedure box that was not in the built-in list is saved here with nothing assumed. Until you set its bleeding risk, antibiotic entry and consent wording, the notes leave those as ***. Built-in procedures follow the guideline reference and are not editable. No patient details — this wording is sent with IR requests.</p>
+                        <div class="ir-tpl-form" id="irProcForm">
+                            <select id="irProcSelect" aria-label="Procedure"></select>
+                            <div id="irProcFields" class="ir-tpl-form" hidden>
+                                <label>Short name (shown in lists)<input id="irProcShort" maxlength="80"></label>
+                                <label>Bleeding risk<select id="irProcRisk"><option value="">Not set</option><option value="low">Low</option><option value="high">High</option></select></label>
+                                <label>Suggested CPT<input id="irProcCpt" maxlength="80"></label>
+                                <label>Usual sedation<select id="irProcSed"></select></label>
+                                <label>Antibiotic prophylaxis<select id="irProcAbxK"><option value="na">No entry</option><option value="yes">Yes</option><option value="no">No</option><option value="cond">Depends</option></select></label>
+                                <label>Antibiotic agent and dose<input id="irProcAbxAgent" maxlength="400"></label>
+                                <label>Antibiotic note<input id="irProcAbxNote" maxlength="400"></label>
+                                <label>Consent — procedure<textarea id="irProcC_proc" rows="2"></textarea></label>
+                                <label>Consent — purpose<textarea id="irProcC_purpose" rows="2"></textarea></label>
+                                <label>Consent — benefit<textarea id="irProcC_benefit" rows="2"></textarea></label>
+                                <label>Consent — chance of meeting goals<textarea id="irProcC_chance" rows="2"></textarea></label>
+                                <label>Consent — other risks<textarea id="irProcC_risks" rows="3"></textarea></label>
+                                <label>Consent — other options<textarea id="irProcC_options" rows="2"></textarea></label>
+                                <label>Brief op note — findings stock text<textarea id="irProcFindings" rows="3"></textarea></label>
+                                <label>Post-procedure plan — one line each<textarea id="irProcPost" rows="4"></textarea></label>
+                                <label>Re-contact IR for<input id="irProcRecontact" maxlength="300"></label>
+                                <div class="account-row">
+                                    <button class="primary" id="irProcSaveBtn">Save procedure</button>
+                                    <span class="status" id="irProcStatus"></span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="account-card">
+                        <h3>Guideline reference</h3>
+                        <p class="hint">The built-in rules the IR notes and the Overview are checked against. Read-only here and in IR › Workbook.</p>
+                        <div class="irw" id="irRefSettings"></div>
+                    </div>
+                    <div class="settings-group">Models and usage</div>
                     <div class="account-card">
                         <h3>Models by task</h3>
                         <p class="hint">View only — models are set by server configuration.</p>
@@ -1583,6 +1573,21 @@
         </div>
     </div>
 
+    <!-- Corner chat: a second, smaller view of a conversation. On the DR side
+         it is the Assist conversation; the IR side registers its own. -->
+    <button id="miniFab" class="mini-fab" aria-label="Open the chat" aria-expanded="false" hidden><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg></button>
+    <section id="miniPanel" class="mini-panel" aria-label="Chat" hidden>
+        <div class="mini-head">
+            <div><select id="miniSelect" aria-label="Report for this chat"></select><span id="miniSub"></span></div>
+            <button type="button" id="miniClose" aria-label="Close">×</button>
+        </div>
+        <div id="miniLog" class="mini-log" aria-live="polite"></div>
+        <div class="mini-form">
+            <textarea id="miniInput" rows="1" aria-label="Question" placeholder="Ask a question"></textarea>
+            <button type="button" class="primary" id="miniSend">Send</button>
+        </div>
+    </section>
+
     <div class="toast" id="toast"></div>
 
     <script src="chart.js"></script>
@@ -1671,11 +1676,56 @@
 
         // ==================== Tabs ====================
 
-        function showPage(page) {
-            // Leaving IR wipes its patient text (after a confirm when there is any)
-            if (page !== 'ir' && document.getElementById('page-ir').classList.contains('active') && !irLeave()) return;
-            document.querySelectorAll('.tab[data-page]').forEach(t =>
-                t.classList.toggle('active', t.dataset.page === page));
+        // Two workspaces behind one switch. A page name is also its tab key;
+        // the IR ones double as their deep-link hash (#ir-patients), the DR
+        // ones take a dr- prefix (#dr-draft). Profile and Settings belong to
+        // neither set and leave the strip as it was.
+        const DR_TABS = [['assist', 'Assist'], ['draft', 'Draft'], ['final', 'Final'], ['review', 'Review']];
+        const IR_TABS = [['ir-patients', 'Patients'], ['ir-list', 'List'], ['ir-case-log', 'Case log'], ['ir-workbook', 'Workbook']];
+        const TAB_SETS = { dr: DR_TABS, ir: IR_TABS };
+        const modeOfPage = page => (IR_TABS.some(t => t[0] === page) ? 'ir' : DR_TABS.some(t => t[0] === page) ? 'dr' : null);
+        let uiMode = 'dr';                                   // 'dr' | 'ir'
+        const lastTab = { dr: 'assist', ir: 'ir-patients' }; // last tab used on each side
+        let currentPage = 'assist';
+
+        function renderTabStrip(page) {
+            document.getElementById('tabStrip').innerHTML = TAB_SETS[uiMode].map(([key, label]) =>
+                '<button class="tab' + (key === page ? ' active' : '') + '" data-page="' + key + '">' + label + '</button>').join('');
+            document.querySelectorAll('#modeSwitch button').forEach(b => {
+                b.classList.toggle('on', b.dataset.mode === uiMode);
+                b.setAttribute('aria-pressed', b.dataset.mode === uiMode);
+            });
+        }
+
+        // Last side and last tab on each side follow the login (user_preferences.ui_state)
+        let uiStateTimer = null;
+        function saveUiState() {
+            clearTimeout(uiStateTimer);
+            uiStateTimer = setTimeout(() => {
+                api('/api/ui-state', { method: 'PUT', body: { mode: uiMode, dr_tab: lastTab.dr, ir_tab: lastTab.ir } })
+                    .catch(e => console.error('UI state save failed:', e));
+            }, 400);
+        }
+        const hashOfPage = page => (modeOfPage(page) === 'dr' ? 'dr-' + page : modeOfPage(page) === 'ir' ? page : '');
+        function pageOfHash(hash) {
+            const h = String(hash || '').replace(/^#/, '');
+            if (h === 'dr') return lastTab.dr;
+            if (h === 'ir') return lastTab.ir;
+            if (h.startsWith('dr-') && modeOfPage(h.slice(3)) === 'dr') return h.slice(3);
+            return modeOfPage(h) === 'ir' ? h : null;
+        }
+
+        function showPage(page, opts = {}) {
+            const mode = modeOfPage(page);
+            if (mode) {
+                uiMode = mode;
+                lastTab[mode] = page;
+                const hash = '#' + hashOfPage(page);
+                if (location.hash !== hash) history.replaceState(null, '', hash);
+                if (!opts.restoring) saveUiState();
+            }
+            currentPage = page;
+            renderTabStrip(page);
             // Five tabs overflow a phone's header strip — keep the chosen one in view
             const activeTab = document.querySelector('.tab.active[data-page]');
             if (activeTab) activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -1689,13 +1739,37 @@
             if (page === 'review') initReviewPage();
             if (page === 'profile') initProfilePage();
             if (page === 'settings') initSettingsPage();
-            if (page === 'ir') initIrPage();
+            document.dispatchEvent(new CustomEvent('fd:page', { detail: { page, mode: uiMode } }));
         }
-        document.querySelectorAll('.tab[data-page]').forEach(tab => {
-            tab.addEventListener('click', () => showPage(tab.dataset.page));
+        document.getElementById('tabStrip').addEventListener('click', e => {
+            const tab = e.target.closest('.tab[data-page]');
+            if (tab) showPage(tab.dataset.page);
         });
-        // The logo is the way home: clicking "Flow Dictation" opens Assist
-        document.getElementById('homeLink').addEventListener('click', () => showPage('assist'));
+        document.getElementById('modeSwitch').addEventListener('click', e => {
+            const b = e.target.closest('button[data-mode]');
+            if (b && (b.dataset.mode !== uiMode || !modeOfPage(currentPage))) showPage(lastTab[b.dataset.mode]);
+        });
+        // The logo is the way home: the first tab of the side you are on
+        document.getElementById('homeLink').addEventListener('click', () => showPage(TAB_SETS[uiMode][0][0]));
+        window.addEventListener('hashchange', () => {
+            const page = pageOfHash(location.hash);
+            if (page && page !== currentPage) showPage(page);
+        });
+        // Opening the app: a deep link wins; otherwise the saved side and tab.
+        // Runs once everything below has been defined.
+        async function restoreUiState() {
+            let saved = null;
+            try { saved = (await api('/api/ui-state')).ui_state; } catch (e) { console.error('UI state load failed:', e); }
+            if (saved) {
+                if (modeOfPage(saved.dr_tab) === 'dr') lastTab.dr = saved.dr_tab;
+                if (modeOfPage(saved.ir_tab) === 'ir') lastTab.ir = saved.ir_tab;
+            }
+            const linked = pageOfHash(location.hash);
+            const page = linked || (saved && saved.mode === 'ir' ? lastTab.ir : lastTab.dr);
+            if (linked) showPage(page);                       // a link is a choice: remember it
+            else if (page !== currentPage) showPage(page, { restoring: true });
+        }
+        window.addEventListener('DOMContentLoaded', restoreUiState);
 
         // ==================== Header menu ====================
 
@@ -1854,195 +1928,9 @@
         });
 
         // ==================== IR ====================
-        // Patient text on this page exists ONLY in these DOM fields. It is
-        // never put in localStorage/sessionStorage, never sent anywhere but
-        // POST /api/ir/generate|revise (which store nothing), and is wiped on
-        // Clear all, on leaving the tab, and on every page (re)load.
-        let irTemplates = null, irSlotDefs = [];
-        let irSeq = 0;              // bumps on every wipe, so a late response is dropped
-        let irBusy = false;
-        let irOut = null;           // { doc_type, variant } of the note on screen
+        // The IR workspace itself lives in ir-app.js. What stays here is the
+        // Settings › IR editor for the note templates.
         const irEl = id => document.getElementById(id);
-
-        async function initIrPage() {
-            if (irTemplates) return;
-            try {
-                const d = await api('/api/ir/templates');
-                irTemplates = d.templates || [];
-                irSlotDefs = d.slots || [];
-                irEl('irDocType').innerHTML = irTemplates.map(t =>
-                    '<option value="' + escapeHtml(t.key) + '">' + escapeHtml(t.name) + '</option>').join('');
-                irSyncVariants();
-                irRenderSlots();
-            } catch (e) {
-                irTemplates = null;
-                irSetStatus('Could not load IR templates: ' + e.message, true);
-            }
-        }
-        function irSetStatus(msg, isError) {
-            const el = irEl('irStatus');
-            el.textContent = msg || '';
-            el.className = 'status' + (isError ? ' error' : '');
-        }
-        function irSyncVariants() {
-            const t = (irTemplates || []).find(x => x.key === irEl('irDocType').value);
-            const sel = irEl('irVariant');
-            const vs = (t && t.variants) || [];
-            sel.hidden = !vs.length;
-            sel.innerHTML = vs.map(v => '<option value="' + escapeHtml(v.key) + '">' + escapeHtml(v.label) + '</option>').join('');
-        }
-        irEl('irDocType').addEventListener('change', irSyncVariants);
-
-        // One paste box. Created in script (never in the static markup) with
-        // autocomplete off, so the browser's form restore has nothing to refill.
-        function irPasteBox(slot, removable) {
-            const wrap = document.createElement('div');
-            wrap.className = 'ir-paste';
-            const ta = document.createElement('textarea');
-            ta.autocomplete = 'off';
-            ta.spellcheck = false;
-            ta.dataset.slot = slot.key;
-            ta.placeholder = 'Paste ' + slot.label + '…';
-            ta.addEventListener('input', () => irUpdateSlot(wrap.closest('.ir-slot')));
-            wrap.appendChild(ta);
-            if (removable) {
-                const x = document.createElement('button');
-                x.className = 'ir-remove'; x.type = 'button'; x.textContent = '✕'; x.title = 'Remove this box';
-                x.addEventListener('click', () => { const s = wrap.closest('.ir-slot'); wrap.remove(); irUpdateSlot(s); });
-                wrap.appendChild(x);
-            }
-            return wrap;
-        }
-        function irUpdateSlot(slotEl) {
-            if (!slotEl) return;
-            const filled = [...slotEl.querySelectorAll('textarea')].filter(t => t.value.trim()).length;
-            slotEl.classList.toggle('filled', filled > 0);
-            slotEl.querySelector('.ir-fill').textContent = filled ? (filled === 1 ? 'filled' : filled + ' filled') : 'empty';
-        }
-        function irRenderSlots() {
-            const host = irEl('irSlots');
-            host.innerHTML = '';
-            irSlotDefs.forEach((slot, i) => {
-                const el = document.createElement('div');
-                el.className = 'ir-slot' + (i === 0 ? ' open' : '');
-                el.dataset.slot = slot.key;
-                const head = document.createElement('button');
-                head.type = 'button'; head.className = 'ir-slot-head';
-                head.innerHTML = '<span class="chev">▶</span><span>' + escapeHtml(slot.label) +
-                    (slot.optional ? ' <span style="font-weight:400;color:#707070">(optional)</span>' : '') +
-                    '</span><span class="ir-fill">empty</span>';
-                head.addEventListener('click', () => el.classList.toggle('open'));
-                const body = document.createElement('div');
-                body.className = 'ir-slot-body';
-                body.appendChild(irPasteBox(slot, false));
-                const add = document.createElement('button');
-                add.type = 'button'; add.className = 'ir-add'; add.textContent = '+ Add another';
-                add.addEventListener('click', () => {
-                    const box = irPasteBox(slot, true);
-                    body.insertBefore(box, add);
-                    box.querySelector('textarea').focus();
-                });
-                body.appendChild(add);
-                el.appendChild(head); el.appendChild(body);
-                host.appendChild(el);
-            });
-        }
-        const irSources = () => [...document.querySelectorAll('#irSlots textarea')]
-            .filter(t => t.value.trim()).map(t => ({ slot: t.dataset.slot, text: t.value }));
-        const irHasContent = () => irSources().length > 0 || !!irEl('irInstruction').value.trim() ||
-            !!irEl('irNote').value.trim() || !!irEl('irReviseText').value.trim();
-
-        function irClearAll() {
-            irSeq++;                         // anything still in flight is discarded on arrival
-            irBusy = false; irOut = null;
-            if (irSlotDefs.length) irRenderSlots();
-            else irEl('irSlots').innerHTML = '';
-            for (const id of ['irInstruction', 'irNote', 'irReviseText']) irEl(id).value = '';
-            irEl('irConfirm').innerHTML = ''; irEl('irDisc').innerHTML = ''; irEl('irMeta').textContent = '';
-            irEl('irResult').hidden = true; irEl('irEmpty').hidden = false;
-            irEl('irGenerateBtn').disabled = false; irEl('irReviseBtn').disabled = false;
-            irSetStatus('');
-        }
-        // Called by showPage before switching away. false = stay on IR.
-        function irLeave() {
-            if (irHasContent() && !confirm('Leave IR? The pasted sources and the note will be cleared — nothing on this tab is saved.')) return false;
-            irClearAll();
-            return true;
-        }
-        irEl('irClearBtn').addEventListener('click', () => {
-            if (irHasContent() && !confirm('Clear every source, the instruction and the note?')) return;
-            irClearAll();
-        });
-        // Reload, or return from the back/forward cache: start empty
-        window.addEventListener('pageshow', () => irClearAll());
-
-        function irList(host, part, items, noneText, cls) {
-            part.classList.toggle(cls, items.length > 0);
-            host.innerHTML = '';
-            if (!items.length) {
-                const d = document.createElement('div');
-                d.className = 'ir-none'; d.textContent = noneText;
-                host.appendChild(d);
-                return;
-            }
-            const ul = document.createElement('ul');
-            ul.className = 'ir-list';
-            for (const i of items) { const li = document.createElement('li'); li.textContent = i; ul.appendChild(li); }
-            host.appendChild(ul);
-        }
-        function irShow(d, revised) {
-            irEl('irEmpty').hidden = true; irEl('irResult').hidden = false;
-            irEl('irNote').value = d.note || '';
-            irEl('irMeta').textContent = [d.model_name, d.fallback ? 'fallback' : '', revised ? 'revised' : ''].filter(Boolean).join(' · ');
-            irList(irEl('irConfirm'), irEl('irConfirmPart'), d.to_confirm || [], 'Nothing to confirm.', 'warn');
-            // A revision does not re-read the sources, so the earlier list stands
-            if (Array.isArray(d.discrepancies)) irList(irEl('irDisc'), irEl('irDiscPart'), d.discrepancies, 'None', 'alert');
-        }
-        async function irCall(path, body, revised) {
-            if (irBusy) return;
-            const seq = irSeq;
-            irBusy = true;
-            irEl('irGenerateBtn').disabled = true; irEl('irReviseBtn').disabled = true;
-            irSetStatus(revised ? 'Revising…' : 'Generating…');
-            try {
-                const d = await api(path, { method: 'POST', body });
-                if (seq !== irSeq) return;           // cleared or left meanwhile
-                irOut = { doc_type: body.doc_type, variant: body.variant };
-                irShow(d, revised);
-                if (revised) irEl('irReviseText').value = '';
-                irSetStatus('');
-            } catch (e) {
-                if (seq === irSeq) irSetStatus(e.message, true);
-            } finally {
-                if (seq === irSeq) {
-                    irBusy = false;
-                    irEl('irGenerateBtn').disabled = false; irEl('irReviseBtn').disabled = false;
-                }
-            }
-        }
-        irEl('irGenerateBtn').addEventListener('click', () => {
-            const sources = irSources();
-            if (!sources.length) return irSetStatus('Paste at least one source.', true);
-            irCall('/api/ir/generate', {
-                doc_type: irEl('irDocType').value,
-                variant: irEl('irVariant').hidden ? null : irEl('irVariant').value,
-                sources, instruction: irEl('irInstruction').value
-            }, false);
-        });
-        function irRevise() {
-            const instruction = irEl('irReviseText').value.trim();
-            if (!irOut || !irEl('irNote').value.trim()) return;
-            if (!instruction) return irSetStatus('Say what to change.', true);
-            // The note travels from this page — the server holds no copy of it
-            irCall('/api/ir/revise', { doc_type: irOut.doc_type, variant: irOut.variant, note: irEl('irNote').value, instruction }, true);
-        }
-        irEl('irReviseBtn').addEventListener('click', irRevise);
-        irEl('irReviseText').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); irRevise(); } });
-        irEl('irCopyBtn').addEventListener('click', () => {
-            navigator.clipboard.writeText(irEl('irNote').value)
-                .then(() => showToast('Note copied', 1100))
-                .catch(() => { irEl('irNote').select(); showToast('Copy blocked — the note is selected, press ⌘C', 2500); });
-        });
 
         // ---- Settings: IR note templates ----
         let irTplRows = null;
@@ -2090,7 +1978,6 @@
             const opt = [...irEl('irTplSelect').options].find(o => o.value === row.key);
             if (opt) opt.textContent = row.name;
             irTplFill();
-            irTemplates = null;                          // the IR tab reloads its pickers next visit
             setAccountStatus('irTplStatus', msg);
         }
         irEl('irTplSaveBtn').addEventListener('click', async () => {
@@ -2321,6 +2208,12 @@
         const userInput = document.getElementById('userInput');
         const sendBtn = document.getElementById('sendBtn');
 
+        // A VIEW is one rendering of the single Assist conversation: the Assist
+        // page, or the corner chat panel on the other DR pages. Both read the
+        // same stored messages and send through the same routes, so the
+        // render helpers below take the view to draw into (default: the page).
+        const mainView = { el: chatContainer, scroller: chatContainer.parentElement, main: true };
+
         let pendingAction = null;       // armed quick action
         // One conversation. Follow-up history is read server-side from the
         // stored messages, so nothing is sent from here.
@@ -2521,7 +2414,8 @@
             const sel = window.getSelection();
             if (!sel || sel.isCollapsed) return;
             if (!sel.anchorNode || !sel.focusNode) return;
-            if (!chatContainer.contains(sel.anchorNode) || !chatContainer.contains(sel.focusNode)) return;
+            const inChat = n => chatContainer.contains(n) || document.getElementById('miniLog').contains(n);
+            if (!inChat(sel.anchorNode) || !inChat(sel.focusNode)) return;
             const text = sel.toString();
             if (!text.trim()) return;
             // Always re-copy (the clipboard may have changed elsewhere), but only
@@ -2544,15 +2438,15 @@
         document.addEventListener('touchend', () => queueCopy(true));
         document.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') queueCopy(false); });
 
-        function clearWelcome() {
-            const w = chatContainer.querySelector('.welcome-message');
+        function clearWelcome(view = mainView) {
+            const w = view.el.querySelector('.welcome-message, .mini-empty');
             if (w) w.remove();
         }
 
-        // chatContainer is the centered inner column; its parent is the scroller
-        function scrollChat() {
-            const scroller = chatContainer.parentElement;
-            scroller.scrollTop = scroller.scrollHeight;
+        // On the page, chatContainer is the centered inner column and its
+        // parent scrolls; the corner panel's log scrolls itself
+        function scrollChat(view = mainView) {
+            view.scroller.scrollTop = view.scroller.scrollHeight;
         }
 
         function addHintMessage(text) {
@@ -2566,14 +2460,14 @@
 
         // refId: the report that was in context for this exchange — shown as a
         // muted marker, live and when the history is read back later
-        function addUserMessage(text, refId) {
-            clearWelcome();
+        function addUserMessage(text, refId, view = mainView) {
+            clearWelcome(view);
             const div = document.createElement('div');
             div.className = 'message user';
             div.innerHTML = '<div class="message-content">' + escapeHtml(text) + '</div>';
-            chatContainer.appendChild(div);
+            view.el.appendChild(div);
             if (refId) markReferenced(div, refId);
-            scrollChat();
+            scrollChat(view);
             return div;
         }
 
@@ -2586,14 +2480,14 @@
             content.appendChild(m);
         }
 
-        function addLoadingMessage(note) {
-            clearWelcome();
+        function addLoadingMessage(note, view = mainView) {
+            clearWelcome(view);
             const div = document.createElement('div');
             div.className = 'message assistant';
             div.innerHTML = '<div class="message-content"><span class="spinner"></span>' +
                 escapeHtml(note || 'Thinking…') + '</div>';
-            chatContainer.appendChild(div);
-            scrollChat();
+            view.el.appendChild(div);
+            scrollChat(view);
             return div;
         }
 
@@ -2602,7 +2496,7 @@
         // the telemetry and links to the call's api_calls ledger row.
         // applyDraft {reportId, text}: the answer revises the referenced report —
         // offer to stage it on the Draft page as edit cards.
-        function addAssistantResponse({ html, plainText, actionType, userText, model, latencyMs, apiCallId, copyText, applyDraft }) {
+        function addAssistantResponse({ html, plainText, actionType, userText, model, latencyMs, apiCallId, copyText, applyDraft, view = mainView }) {
             const div = document.createElement('div');
             div.className = 'message assistant';
             const content = document.createElement('div');
@@ -2701,8 +2595,8 @@
             fb.querySelector('.fb-skip').addEventListener('click', () => finishFeedback('Feedback skipped.'));
 
             div.appendChild(content);
-            chatContainer.appendChild(div);
-            scrollChat();
+            view.el.appendChild(div);
+            scrollChat(view);
         }
 
         // Bold only the changed/added words of the proofread output; copy stays plain.
@@ -2755,9 +2649,7 @@
             userInput.value = '';
             userInput.style.height = 'auto';
 
-            const body = { action: actionType, message, references: includeRefs, template };
-            // Blank study type → the server detects it from the notes
-            if (actionType === 'prelim') body.study_type = prelimStudyType.value.trim() || null;
+            const body = buildAssistBody({ actionType, message, includeRefs });
             // Answers arrive whole. Text appearing a word at a time pulls the eye
             // back to a half-formed sentence; a report you can read in one go is
             // worth the wait.
@@ -2768,76 +2660,7 @@
             try {
                 const data = await api('/api/assist', { method: 'POST', body });
                 loading.remove();
-                // The server says which report (if any) was in context
-                const refId = data.referenced_report_id || null;
-                if (refId) markReferenced(userDiv, refId);
-                const applyDraft = (refId && data.apply_to_draft && typeof data.text === 'string')
-                    ? { reportId: refId, text: data.text } : null;
-
-                let plainText;
-                if (data.type === 'describe') {
-                    plainText = 'FINDINGS:\n' + data.findings + '\n\nIMPRESSION:\n' + data.impression;
-                    const html =
-                        '<span class="section-label">FINDINGS</span>' + escapeHtml(data.findings) +
-                        '\n\n<span class="section-label">IMPRESSION</span>' + escapeHtml(data.impression);
-                    addAssistantResponse({ html, plainText, actionType, userText: message,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft });
-                } else if (data.type === 'prelim') {
-                    // The report block renders as the answer; omitted
-                    // incidentals and confirm prompts sit beneath in a muted
-                    // note. History carries both (a follow-up may ask an
-                    // omitted item back in); Copy report takes the block alone.
-                    const notes = data.notes || [];
-                    const reportBody = data.text.replace(/^FINDINGS\/IMPRESSION:\s*/, '');
-                    plainText = data.text + (notes.length ? '\n\n' + notes.join('\n') : '');
-                    let html = '<span class="section-label">FINDINGS/IMPRESSION</span>' + escapeHtml(reportBody);
-                    if (notes.length) {
-                        html += '<div class="prelim-note">' + notes.map(escapeHtml).join('\n') + '</div>';
-                    }
-                    addAssistantResponse({ html, plainText, actionType, userText: message, copyText: data.text,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft });
-                } else if (actionType === 'proofread') {
-                    plainText = data.text;
-                    addAssistantResponse({
-                        html: proofreadHtml(message, data.text),
-                        plainText, actionType, userText: message,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft
-                    });
-                } else if (!actionType || actionType === 'radqa' || actionType === 'ddx') {
-                    // Free text, Quick Rad Question, and Ddx share this render:
-                    // answers may use **bold**; URLs become links (new tabs).
-                    // If the answer already has its own References section, trust that
-                    // curated list; otherwise surface any cited URLs it didn't write out.
-                    const hasOwnRefs = /^\s*(\*\*)?references\b/im.test(data.text);
-                    // Top 3 only — the server already caps this, so the slice is
-                    // belt-and-braces for an older payload
-                    const extraCites = hasOwnRefs ? []
-                        : (data.citations || []).filter(c => c.url && !data.text.includes(c.url)).slice(0, 3);
-                    plainText = data.text.replace(/\*\*(.+?)\*\*/g, '$1');
-                    let html = linkifyEscaped(escapeHtml(data.text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>'));
-                    if (extraCites.length) {
-                        plainText += '\n\nReferences:\n' +
-                            extraCites.map(c => c.url + (c.title ? ' — ' + c.title : '')).join('\n');
-                        html += '\n\n<span class="section-label">REFERENCES</span>' +
-                            extraCites.map(c =>
-                                '<a href="' + escapeHtml(c.url) + '" target="_blank" rel="noopener">' + escapeHtml(c.url) + '</a>' +
-                                (c.title ? ' — ' + escapeHtml(c.title) : '')
-                            ).join('\n');
-                    }
-                    if (data.refs_dropped) {
-                        html += '\n\n<span style="color:#808080; font-size:12px">(Answered without references — the reference search was declined for this question.)</span>';
-                    }
-                    if (data.truncated) {
-                        html += '\n\n<span style="color:#e0a832; font-size:12px">(Answer was cut off at the length limit — ask a follow-up to continue.)</span>';
-                    }
-                    addAssistantResponse({ html, plainText, actionType, userText: message,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft });
-                } else {
-                    plainText = data.text;
-                    addAssistantResponse({ html: escapeHtml(data.text), plainText, actionType, userText: message,
-                        model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft });
-                }
-
+                const { plainText, refId } = renderAssistReply(data, { actionType, message, userDiv });
                 persistExchange({ userText: shown, assistantText: plainText,
                     actionType: actionType || 'freeform', refId });
             } catch (e) {
@@ -2847,16 +2670,95 @@
             userInput.focus();
         }
 
+        // The /api/assist request for one message. The corner chat sends only
+        // the free-text shape (no action); quick actions add their own fields.
+        function buildAssistBody({ actionType = null, message, includeRefs = false }) {
+            const body = { action: actionType, message, references: includeRefs, template: null };
+            // Blank study type → the server detects it from the notes
+            if (actionType === 'prelim') body.study_type = prelimStudyType.value.trim() || null;
+            return body;
+        }
+
+        // Draw one /api/assist answer into a view (the Assist page by default,
+        // or the corner chat). Returns the plain text to store and the id of
+        // the report that was in context.
+        function renderAssistReply(data, { actionType = null, message, userDiv, view = mainView }) {
+            // The server says which report (if any) was in context
+            const refId = data.referenced_report_id || null;
+            if (refId && userDiv) markReferenced(userDiv, refId);
+            const applyDraft = (refId && data.apply_to_draft && typeof data.text === 'string')
+                ? { reportId: refId, text: data.text } : null;
+            const common = { actionType, userText: message, view,
+                model: data.model, latencyMs: data.latency_ms, apiCallId: data.api_call_id, applyDraft };
+
+            let plainText;
+            if (data.type === 'describe') {
+                plainText = 'FINDINGS:\n' + data.findings + '\n\nIMPRESSION:\n' + data.impression;
+                const html =
+                    '<span class="section-label">FINDINGS</span>' + escapeHtml(data.findings) +
+                    '\n\n<span class="section-label">IMPRESSION</span>' + escapeHtml(data.impression);
+                addAssistantResponse({ html, plainText, ...common });
+            } else if (data.type === 'prelim') {
+                // The report block renders as the answer; omitted
+                // incidentals and confirm prompts sit beneath in a muted
+                // note. History carries both (a follow-up may ask an
+                // omitted item back in); Copy report takes the block alone.
+                const notes = data.notes || [];
+                const reportBody = data.text.replace(/^FINDINGS\/IMPRESSION:\s*/, '');
+                plainText = data.text + (notes.length ? '\n\n' + notes.join('\n') : '');
+                let html = '<span class="section-label">FINDINGS/IMPRESSION</span>' + escapeHtml(reportBody);
+                if (notes.length) {
+                    html += '<div class="prelim-note">' + notes.map(escapeHtml).join('\n') + '</div>';
+                }
+                addAssistantResponse({ html, plainText, copyText: data.text, ...common });
+            } else if (actionType === 'proofread') {
+                plainText = data.text;
+                addAssistantResponse({ html: proofreadHtml(message, data.text), plainText, ...common });
+            } else if (!actionType || actionType === 'radqa' || actionType === 'ddx') {
+                // Free text, Quick Rad Question, and Ddx share this render:
+                // answers may use **bold**; URLs become links (new tabs).
+                // If the answer already has its own References section, trust that
+                // curated list; otherwise surface any cited URLs it didn't write out.
+                const hasOwnRefs = /^\s*(\*\*)?references\b/im.test(data.text);
+                // Top 3 only — the server already caps this, so the slice is
+                // belt-and-braces for an older payload
+                const extraCites = hasOwnRefs ? []
+                    : (data.citations || []).filter(c => c.url && !data.text.includes(c.url)).slice(0, 3);
+                plainText = data.text.replace(/\*\*(.+?)\*\*/g, '$1');
+                let html = linkifyEscaped(escapeHtml(data.text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>'));
+                if (extraCites.length) {
+                    plainText += '\n\nReferences:\n' +
+                        extraCites.map(c => c.url + (c.title ? ' — ' + c.title : '')).join('\n');
+                    html += '\n\n<span class="section-label">REFERENCES</span>' +
+                        extraCites.map(c =>
+                            '<a href="' + escapeHtml(c.url) + '" target="_blank" rel="noopener">' + escapeHtml(c.url) + '</a>' +
+                            (c.title ? ' — ' + escapeHtml(c.title) : '')
+                        ).join('\n');
+                }
+                if (data.refs_dropped) {
+                    html += '\n\n<span style="color:#808080; font-size:12px">(Answered without references — the reference search was declined for this question.)</span>';
+                }
+                if (data.truncated) {
+                    html += '\n\n<span style="color:#e0a832; font-size:12px">(Answer was cut off at the length limit — ask a follow-up to continue.)</span>';
+                }
+                addAssistantResponse({ html, plainText, ...common });
+            } else {
+                plainText = data.text;
+                addAssistantResponse({ html: escapeHtml(data.text), plainText, ...common });
+            }
+            return { plainText, refId };
+        }
+
         // Restored history renders as plain text — no feedback bar (that
         // moment has passed) and no proofread bolding, but links still work.
-        function addStoredAssistantMessage(text) {
+        function addStoredAssistantMessage(text, view = mainView) {
             const div = document.createElement('div');
             div.className = 'message assistant';
             const content = document.createElement('div');
             content.className = 'message-content';
             content.innerHTML = linkifyEscaped(escapeHtml(text));
             div.appendChild(content);
-            chatContainer.appendChild(div);
+            view.el.appendChild(div);
         }
 
         // ==================== Conversation: persistence ====================
@@ -2868,38 +2770,56 @@
         }
 
         // Save an exchange server-side so the conversation survives sessions
-        // and devices. Fire-and-forget: a save failure never blocks the chat.
+        // and devices. A save failure never blocks the chat. The promise is
+        // kept so the OTHER view of the conversation can wait for the write
+        // before it reads the messages back.
+        let pendingPersist = Promise.resolve();
+        let assistStale = false;    // the corner chat added messages the Assist page has not drawn
         function persistExchange({ userText, assistantText, actionType, refId }) {
-            api('/api/assist/messages', { method: 'POST', body: {
+            pendingPersist = api('/api/assist/messages', { method: 'POST', body: {
                 user_text: userText,
                 assistant_text: assistantText,
                 action_type: actionType,
                 referenced_report_id: refId || null
             }}).catch(e => { console.error('History save failed:', e); showToast('Message could not be saved: ' + e.message, 4000); });
+            return pendingPersist;
         }
 
-        // Load the conversation on page open (newest 300 messages; older ones
-        // stay in the database untouched).
-        async function loadConversation() {
+        // Draw the stored conversation into a view (newest 300 messages; older
+        // ones stay in the database untouched). reset: drop what the view
+        // shows first — used when the other view has added to the stream.
+        async function loadConversation(view = mainView, { reset = false } = {}) {
+            await pendingPersist;
             let msgs = [];
             try {
                 const data = await api('/api/assist/messages?limit=300');
                 msgs = data.messages || [];
             } catch (e) {
                 console.error('Chat history load failed:', e);
-                return;
+                return false;
             }
-            if (!msgs.length) return;
-            clearWelcome();
+            if (reset) [...view.el.children].forEach(el => { if (el.id !== 'genCard') el.remove(); });
+            if (!msgs.length) {
+                if (reset && view.main && pendingAction !== 'generate') showWelcome();
+                return true;
+            }
+            clearWelcome(view);
             for (const m of msgs) {
-                if (m.role === 'user') addUserMessage(m.content, m.referenced_report_id);
-                else addStoredAssistantMessage(m.content);
+                if (m.role === 'user') addUserMessage(m.content, m.referenced_report_id, view);
+                else addStoredAssistantMessage(m.content, view);
             }
             // The Generate Report card, if open, stays last in the flow
-            syncGeneratePanel();
-            scrollChat();
+            if (view.main) syncGeneratePanel();
+            scrollChat(view);
+            return true;
         }
         loadConversation();
+        // Back on Assist after the corner chat was used: redraw from the store
+        document.addEventListener('fd:page', async e => {
+            if (e.detail.page !== 'assist' || !assistStale) return;
+            assistStale = false;
+            if (!(await loadConversation(mainView, { reset: true }))) assistStale = true;
+        });
 
         // "Clear conversation" — the replacement for starting a new chat when
         // the context has gone stale. Deletes the messages for good.
@@ -2984,6 +2904,176 @@
             } catch (e) { console.error('Reference load failed:', e); }
         }
         loadReference();
+
+        // ==================== CORNER CHAT ====================
+        // A round button, bottom right, on every page except Assist. The panel
+        // is a second VIEW of a conversation, never a second conversation:
+        // each side registers a provider that fills the dropdown, draws the
+        // stored thread and sends. DR's provider is the Assist conversation
+        // itself (same routes, same messages, same referenced report); the IR
+        // provider is registered by the IR workspace.
+        const miniFab = document.getElementById('miniFab');
+        const miniPanel = document.getElementById('miniPanel');
+        const miniSelect = document.getElementById('miniSelect');
+        const miniInput = document.getElementById('miniInput');
+        const miniLogEl = document.getElementById('miniLog');
+        const miniView = { el: miniLogEl, scroller: miniLogEl, main: false };
+        const miniProviders = {};
+        let miniOpen = false, miniBusy = false, miniSeq = 0;
+        const miniProvider = () => miniProviders[uiMode] || null;
+        const miniAvailable = () => currentPage !== 'assist' && !!miniProvider();
+
+        function miniEmpty(text) {
+            miniLogEl.innerHTML = '';
+            const d = document.createElement('div');
+            d.className = 'mini-empty';
+            d.textContent = text;
+            miniLogEl.appendChild(d);
+        }
+        // Redraw the panel from the store: dropdown, sub-line, thread
+        async function miniRefresh() {
+            const p = miniProvider();
+            if (!p || !miniOpen) return;
+            const seq = ++miniSeq;
+            document.getElementById('miniSub').textContent = p.sub;
+            miniSelect.setAttribute('aria-label', p.selectLabel);
+            miniInput.placeholder = p.placeholder || 'Ask a question';
+            try {
+                const options = await p.options();
+                if (seq !== miniSeq) return;
+                miniSelect.innerHTML = options.html;
+                miniSelect.value = options.value;
+                miniSelect.disabled = !!options.disabled;
+                await p.load(() => seq === miniSeq);
+            } catch (e) {
+                if (seq === miniSeq) miniEmpty('Could not load the chat: ' + e.message);
+            }
+        }
+        function miniSync() {
+            const on = miniAvailable();
+            miniFab.hidden = !on;
+            const show = on && miniOpen;
+            const was = !miniPanel.hidden;
+            miniPanel.hidden = !show;
+            miniFab.setAttribute('aria-expanded', show);
+            if (show && (!was || miniPanel.dataset.mode !== uiMode || miniPanel.dataset.page !== currentPage)) {
+                miniPanel.dataset.mode = uiMode;
+                miniPanel.dataset.page = currentPage;
+                miniRefresh();
+            }
+        }
+        function miniToggle(open) {
+            miniOpen = open;
+            miniSync();
+            if (open && !miniPanel.hidden) miniInput.focus();
+        }
+        miniFab.addEventListener('click', () => miniToggle(!miniOpen));
+        document.getElementById('miniClose').addEventListener('click', () => miniToggle(false));
+        document.addEventListener('fd:page', miniSync);
+        miniSelect.addEventListener('change', async () => {
+            const p = miniProvider();
+            if (!p) return;
+            try { await p.select(miniSelect.value); }
+            catch (e) { showToast(e.message, 4000); }
+            miniRefresh();
+        });
+        async function miniSend() {
+            const p = miniProvider();
+            const text = miniInput.value.trim();
+            if (!p || !text || miniBusy) return;
+            miniBusy = true;
+            document.getElementById('miniSend').disabled = true;
+            miniInput.value = '';
+            miniInput.style.height = '';
+            try { await p.send(text); }
+            finally {
+                miniBusy = false;
+                document.getElementById('miniSend').disabled = false;
+                if (!miniPanel.hidden) miniInput.focus();
+            }
+        }
+        document.getElementById('miniSend').addEventListener('click', miniSend);
+        miniInput.addEventListener('keydown', e => {
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); miniSend(); }
+        });
+        miniInput.addEventListener('input', () => {
+            miniInput.style.height = 'auto';
+            miniInput.style.height = Math.min(miniInput.scrollHeight + 2, 110) + 'px';
+        });
+        // Used by the IR workspace to plug its patient chat into the same panel
+        window.FDMini = {
+            register: (mode, provider) => { miniProviders[mode] = provider; miniSync(); },
+            refresh: miniRefresh, view: miniView, empty: miniEmpty,
+            isOpen: () => !miniPanel.hidden
+        };
+
+        // ---- DR provider: the Assist conversation ----
+        // The report open on Draft or Final, if any (the page decides)
+        function openReportId() {
+            if (currentPage === 'draft') return (loadedReport && loadedReport.id) || null;
+            if (currentPage === 'final') return (finalReport && finalReport.id) || null;
+            return null;
+        }
+        let miniAutoRef = null;     // the open report last preselected, so an explicit "No report" sticks
+        miniProviders.dr = {
+            sub: 'Assist conversation · pick a recent scan to refer to',
+            selectLabel: 'Referenced report',
+            async options() {
+                // With a report open on Draft or Final, that report is the reference
+                const openId = openReportId();
+                if (openId && openId !== miniAutoRef) {
+                    miniAutoRef = openId;
+                    if (!attachedRef || attachedRef.id !== openId) {
+                        try { await setReference(openId); } catch (e) { /* no FINDINGS/IMPRESSION: leave the reference as it is */ }
+                    }
+                }
+                const reports = (await api('/api/reports?limit=10')).reports || [];
+                const label = r => (r.study_type || 'Report') + ' · ' + fmtRefTime(r.created_at);
+                const rows = reports.map(r => ({ id: r.id, label: label(r) }));
+                // The attached report stays selectable even when it is older than the ten shown
+                if (attachedRef && !rows.some(r => r.id === attachedRef.id)) {
+                    rows.push({ id: attachedRef.id, label: label(attachedRef) });
+                }
+                return {
+                    html: '<option value="">No report</option>' + rows.map(r =>
+                        '<option value="' + escapeHtml(r.id) + '">' + escapeHtml(r.label) + '</option>').join(''),
+                    value: attachedRef ? attachedRef.id : ''
+                };
+            },
+            // Same call as attaching on Assist, so both views stay in step
+            select: id => setReference(id || null),
+            async load(current) {
+                await pendingPersist;
+                const data = await api('/api/assist/messages?limit=300');
+                if (!current()) return;
+                const msgs = data.messages || [];
+                if (!msgs.length) {
+                    return miniEmpty('This is the Assist conversation in a smaller box. Anything asked here shows up on the Assist tab, and the other way round.');
+                }
+                miniLogEl.innerHTML = '';
+                for (const m of msgs) {
+                    if (m.role === 'user') addUserMessage(m.content, m.referenced_report_id, miniView);
+                    else addStoredAssistantMessage(m.content, miniView);
+                }
+                scrollChat(miniView);
+            },
+            // Free text only: quick actions and Generate Report stay on Assist
+            async send(text) {
+                const userDiv = addUserMessage(text, null, miniView);
+                const loading = addLoadingMessage('Thinking…', miniView);
+                try {
+                    const data = await api('/api/assist', { method: 'POST', body: buildAssistBody({ message: text }) });
+                    loading.remove();
+                    const { plainText, refId } = renderAssistReply(data, { message: text, userDiv, view: miniView });
+                    assistStale = true;
+                    await persistExchange({ userText: text, assistantText: plainText, actionType: 'freeform', refId });
+                } catch (e) {
+                    loading.querySelector('.message-content').innerHTML =
+                        '<span style="color:#dc7a7a">⚠️ ' + escapeHtml(e.message) + '</span>';
+                }
+            }
+        };
+        miniSync();
 
         // ---- Picker: shift first (active one preselected), then its reports ----
         const refModal = document.getElementById('refModal');
@@ -5056,9 +5146,13 @@
 
         // Open a search result in the Final page's detail view (diff + grade + note)
         async function openReportFromReview(r) {
-            document.querySelectorAll('.tab[data-page]').forEach(t => t.classList.toggle('active', t.dataset.page === 'final'));
+            uiMode = 'dr'; lastTab.dr = 'final'; currentPage = 'final';
+            renderTabStrip('final');
+            history.replaceState(null, '', '#dr-final');
+            saveUiState();
             document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
             document.getElementById('page-final').classList.add('active');
+            document.dispatchEvent(new CustomEvent('fd:page', { detail: { page: 'final', mode: 'dr' } }));
             await initFinalPage();
             if (r.shift_id && finalShifts.some(s => s.id === r.shift_id) && shiftSelect.value !== r.shift_id) {
                 shiftSelect.value = r.shift_id;
@@ -5104,5 +5198,6 @@
             runReviewSearch();
         });
     </script>
+    <script src="ir-app.js"></script>
 </body>
 </html>

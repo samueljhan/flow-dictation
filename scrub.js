@@ -177,13 +177,26 @@ function tokenStem(type) {
 
 // One redaction's shared state, threaded across every text it covers so the
 // same name found in findings, impression, and notes gets the same token.
-function newRedaction() {
-  return { map: {}, byIdentifier: new Map(), counters: {} };
+// `seed` (optional): a token → original map from an earlier redaction. The
+// new redaction continues from it — an identifier already in the map keeps
+// its token and new ones are numbered after the highest index in use — so
+// text redacted now is consistent with text stored then (IR workspace).
+function newRedaction(seed) {
+  const state = { map: {}, byIdentifier: new Map(), counters: {} };
+  for (const [token, identifier] of Object.entries(seed || {})) {
+    const m = /^\[([A-Z]+)_(\d+)\]$/.exec(token);
+    if (!m || typeof identifier !== 'string') continue;
+    state.map[token] = identifier;
+    const key = m[1] + '\u0000' + identifier;
+    if (!state.byIdentifier.has(key)) state.byIdentifier.set(key, token);
+    state.counters[m[1]] = Math.max(state.counters[m[1]] || 0, Number(m[2]));
+  }
+  return state;
 }
 
 function tokenFor(state, type, identifier) {
   const stem = tokenStem(type);
-  const key = stem + ' ' + identifier;
+  const key = stem + '\u0000' + identifier;
   let token = state.byIdentifier.get(key);
   if (!token) {
     state.counters[stem] = (state.counters[stem] || 0) + 1;
@@ -263,6 +276,6 @@ function restoreRedaction(text, map) {
 
 module.exports = {
   patternScrub, applyReplacements, SCRUB_SCHEMA, SCRUB_SYSTEM, REDACT_TOKENS_NOTE,
-  newRedaction, patternRedact, applyReplacementsReversible, restoreRedaction,
+  newRedaction, tokenFor, patternRedact, applyReplacementsReversible, restoreRedaction,
   YEARLESS_DATE, TOKEN_RE
 };

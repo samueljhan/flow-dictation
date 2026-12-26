@@ -153,3 +153,552 @@
     // A patient opened anywhere else moves the chat to that patient's thread
     document.addEventListener('fd:ir-patient', () => { if (uiMode === 'ir' && window.FDMini.isOpen()) window.FDMini.refresh(); });
 })();
+
+// ==================== Patients tab ====================
+// Rail of patients, a working column (paste → File it, status and plan,
+// Overview) and an output column (the six notes). The layout, wording and
+// interactions follow ir-workflow-demo.html.
+(() => {
+    'use strict';
+    const IR = window.FDIr;
+    const { $, esc, call, STATUS, ORDER, sClass, today } = IR;
+    const host = $('irPatientsView');
+    const ui = { out: 'consult', filed: null, menu: null, showHid: false, adjust: false, showData: false, sugIdx: 0, building: null, refreshing: false };
+    const P = () => IR.patient;
+    const locked = () => !P() || P().deidentified;
+
+    function flash(id, msg, isError) {
+        const f = $(id);
+        if (!f) return;
+        f.textContent = msg;
+        f.classList.toggle('err', !!isError);
+        clearTimeout(f._t);
+        f._t = setTimeout(() => { f.textContent = ''; }, isError ? 5000 : 2400);
+    }
+    const opt = (val, label, sel) => '<option value="' + esc(val) + '"' + (val === sel ? ' selected' : '') + '>' + esc(label) + '</option>';
+    const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+
+    function skeleton() {
+        if ($('irPaste')) return;
+        host.innerHTML = `
+<aside class="rail" id="irRail" aria-label="Patients"></aside>
+<div class="work"><div class="cols">
+  <div class="col">
+    <div class="card stack">
+      <div class="head">Paste <span class="sub">notes, labs, imaging, list rows, or your plan in a sentence</span></div>
+      <textarea id="irPaste" spellcheck="false" autocomplete="off" aria-label="Paste chart text or type the plan" placeholder="Paste anything here. A new MRN starts a new patient, a known MRN goes to that patient, and text with no MRN goes to the patient you have open."></textarea>
+      <div class="actions"><button class="primary" id="irFileBtn" data-act="file">File it</button><span class="sp"></span><span class="flash" id="irFlash0" role="status"></span></div>
+      <div class="filed" id="irFiled" hidden></div>
+    </div>
+    <div id="irPlanCard"></div>
+    <div class="card" id="irOverview" hidden></div>
+  </div>
+  <div class="col" id="irOutCol" hidden>
+    <div class="card"><div class="head">Outputs <span class="sub">click to view, double-click to copy</span></div><div class="otabs" id="irOtabs" role="tablist"></div></div>
+    <div class="card stack">
+      <div class="stale" id="irStale" hidden><span>You edited this text. Newly filed data is not applied to it.</span><button class="ghost" data-act="regen">Discard edits and rebuild</button></div>
+      <textarea id="irOutText" spellcheck="false" autocomplete="off" aria-label="Generated text"></textarea>
+      <div class="actions"><span class="flash" id="irFlash" role="status"></span><span class="sp"></span><span class="dim" id="irOutMeta" style="font-size:11.5px"></span></div>
+      <div id="irConfirmBox" hidden></div>
+    </div>
+  </div>
+</div></div>`;
+    }
+
+    // ---- Rail ----
+    function renderRail() {
+        const rail = $('irRail');
+        if (!rail) return;
+        rail.innerHTML = IR.patients.length ? IR.patients.map(p =>
+            `<button class="pt s-${sClass(p.status)}${p.id === IR.sel ? ' sel' : ''}" data-pt="${esc(p.id)}"><span class="nm">${esc(p.name)}</span><span class="pr">${esc(p.procedure)}${p.loc ? ' · ' + esc(p.loc) : ''}</span><span class="row"><span class="pill ${sClass(p.status)}">${STATUS[p.status]}</span>${p.complete ? '<span class="pill done">✓ Done</span>' : ''}${p.deidentified ? '<span class="pill deid">De-identified</span>' : ''}${p.flags ? `<span class="count red">${plural(p.flags, 'flag')}</span>` : ''}${p.needed ? `<span class="count">${p.needed} needed</span>` : ''}</span></button>`).join('')
+            : '<div class="rail-empty">No patients yet. Paste a consult and press File it.</div>';
+    }
+
+    // ---- What File it just did ----
+    function renderFiled() {
+        const f = ui.filed, box = $('irFiled');
+        box.hidden = !f;
+        if (!f) return;
+        box.innerHTML = `<div>Filed to <b>${esc(f.who)}</b> under <b>${esc(f.slot_label)}</b>. ${plural(f.identifiers, 'identifier')} replaced before the model step.</div><ul>${f.changes.map(c => `<li>${esc(c)}</li>`).join('')}</ul>
+<details><summary>What the model received</summary><div class="mono">${esc(f.received)}</div></details>`;
+    }
+
+    // ---- Status and plan ----
+    const procActive = p => p.status === 'ready' || p.status === 'pending';
+    function planLineText(p) {
+        const a = procActive(p);
+        return [p.procedure.key ? p.procedure.short_name : 'procedure not set', a ? (p.facts.plan.date || 'date not set') : '',
+            a ? p.sedation + (p.sedation === 'Local only' ? '' : ' sedation') : '', p.attending ? 'Dr. ' + p.attending : 'attending not set',
+            p.outpatient ? 'outpatient' : ''].filter(Boolean).join(' · ');
+    }
+    function renderPlan() {
+        const p = P(), box = $('irPlanCard');
+        if (!p) { box.innerHTML = ''; return; }
+        const f = p.facts, l = f.labs, dis = p.deidentified ? ' disabled' : '';
+        const v = x => (x === 0 || x ? String(x) : '***');
+        const consent = f.capacity === 'yes' ? 'Patient can sign'
+            : f.capacity === 'no' ? (f.contact.name ? [f.contact.rel, f.contact.name, f.contact.phone].filter(Boolean).join(' ') : 'Cannot consent, no surrogate on file') : 'Capacity not assessed';
+        box.innerHTML = `
+${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient has been de-identified. The name, MRN and every other identifier were removed, so stored text shows tokens such as [NAME_1] in their place. The record can be read but no longer changed.</div>' : ''}
+<div class="card"><div class="head">Status <span class="sub">${esc(p.name.display)} · MRN ${esc(v(p.mrn))}${f.age ? ' · ' + esc(f.age) + ' ' + esc(f.sex) : ''}</span></div>
+  <div class="seg" role="group" aria-label="Status">${ORDER.map(k => `<button class="${sClass(k)}${p.status === k ? ' on' : ''}" data-status="${k}" aria-pressed="${p.status === k}"${dis}>${STATUS[k]}</button>`).join('')}</div>
+  <p class="planline" id="irPlanLine">${esc(planLineText(p))}</p>
+  <div class="checks">
+    <label><input type="checkbox" data-check="consented"${p.consented ? ' checked' : ''}${dis}>Consent obtained</label>
+    <label><input type="checkbox" data-check="complete"${p.complete ? ' checked' : ''}${dis}>Procedure complete</label>
+    <label><input type="checkbox" data-check="scrubbed_in"${p.scrubbed_in ? ' checked' : ''}${dis}>I scrubbed in</label>
+  </div>
+  <details class="sub" id="irAdjust"${ui.adjust ? ' open' : ''}><summary><span class="chev">▶</span> Adjust plan by hand</summary>
+    <div class="grid">
+      <div class="wide combo"><label for="irProcQ">Procedure</label><input id="irProcQ" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="irProcSug" value="${esc(p.procedure.key ? p.procedure.short_name : '')}" placeholder="Type to search, or type a new one"${dis}><div class="clist" id="irProcSug" role="listbox" hidden></div></div>
+      <label>Date (MM/DD/YYYY)<input id="irDate" data-plan="date" autocomplete="off" value="${esc(f.plan.date)}"${dis}></label>
+      <label>Sedation<select data-plan="sedation"${dis}>${IR.boot.sedations.map(s => opt(s, s, p.sedation)).join('')}</select></label>
+      <label>Attending (last name)<input data-plan="attending" autocomplete="off" value="${esc(p.attending)}"${dis}></label>
+      <label class="wide">Reason or extra plan line<input data-plan="comment" autocomplete="off" value="${esc(f.plan.comment)}"${dis}></label>
+    </div>
+    ${p.procedure.no_reference ? '<p class="note-sm">“' + esc(p.procedure.short_name) + '” is a procedure you added, and it has no reference entry yet: bleeding risk, antibiotic prophylaxis and consent wording are not set, so the notes leave them as ***. Set them under Settings › IR › Procedures you added.</p>' : ''}
+  </details>
+  <details class="sub" id="irFiledData"${ui.showData ? ' open' : ''}><summary><span class="chev">▶</span> Filed data <span class="dim">· ${plural(p.sources.length, 'source')}</span></summary>
+    <dl class="kv"><dt>Record</dt><dd>${esc(p.record_no)}</dd><dt>Location</dt><dd>${esc(v(f.loc))}</dd><dt>Reason</dt><dd>${esc(v(f.reason))}</dd>
+      <dt>Labs</dt><dd>${esc(`Hgb ${v(l.hgb)}, platelets ${v(l.plt)}, Cr ${v(l.cr)} (${v(l.date)})` + (l.inr ? `, INR ${l.inr} (${v(l.inr_date)})` : ', no INR'))}</dd>
+      <dt>Blood thinners</dt><dd>${esc(f.meds.join(', ') || 'None on file')}</dd>
+      <dt>Consent</dt><dd>${esc(consent)}</dd>
+      <dt>Exam source</dt><dd>${esc(f.exam.source === 'mine' ? 'My exam' : f.exam.source ? 'From a pasted note' : 'None')}</dd></dl>
+    ${p.sources.map(s => `<div class="src"><span>${esc(s.label)}</span><span>${esc(new Date(s.created_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))} · ${Number(s.chars).toLocaleString()} chars</span></div>`).join('')}
+  </details>
+</div>`;
+    }
+
+    // ---- Procedure type-ahead: most used first, typing filters, "Add …" for a new one ----
+    const procLabel = () => (P() && P().procedure.key ? P().procedure.short_name : '');
+    function renderSug(q) {
+        const box = $('irProcSug'), inp = $('irProcQ');
+        if (!box) return;
+        const t = q.trim().toLowerCase(), all = IR.boot.procedures;
+        const rows = all.filter(x => !t || x.short_name.toLowerCase().includes(t) || x.name.toLowerCase().includes(t));
+        const exact = all.some(x => x.short_name.toLowerCase() === t || x.name.toLowerCase() === t);
+        const add = !!t && !exact;
+        ui.sugIdx = Math.max(0, Math.min(ui.sugIdx, rows.length - (add ? 0 : 1)));
+        box.innerHTML = rows.map((x, i) => `<button type="button" role="option" class="sug${i === ui.sugIdx ? ' hi' : ''}" data-pick="${esc(x.key)}"><span><b>${esc(x.short_name)}</b>${x.name !== x.short_name ? `<i>${esc(x.name)}</i>` : ''}</span><em>${x.custom ? 'added by you · ' : ''}${plural(x.use_count, 'use')}</em></button>`).join('') +
+            (add ? `<button type="button" role="option" class="sug add${rows.length === ui.sugIdx ? ' hi' : ''}" data-addproc="1"><span><b>Add “${esc(q.trim())}”</b><i>saved to your procedure list for next time</i></span></button>` : '') || '<div class="sug none">No procedures yet</div>';
+        box.hidden = false;
+        inp.setAttribute('aria-expanded', 'true');
+        const hi = box.querySelector('.hi');
+        if (hi) hi.scrollIntoView({ block: 'nearest' });
+    }
+    function closeSug(restore) {
+        const box = $('irProcSug'), inp = $('irProcQ');
+        if (!box) return;
+        box.hidden = true;
+        inp.setAttribute('aria-expanded', 'false');
+        if (restore) inp.value = procLabel();
+    }
+
+    // ---- Overview ----
+    function renderOverview() {
+        const p = P(), box = $('irOverview');
+        box.hidden = !p;
+        if (!p) return;
+        const o = p.overview, dis = p.deidentified ? ' disabled' : '';
+        const read = o.bullets.filter(b => b.read), show = ui.showHid ? o.bullets : o.bullets.filter(b => !b.read);
+        box.innerHTML = `<div class="head">Overview${ui.refreshing ? ' <span class="sub">updating…</span>' : ''}</div><p class="oblurb">${esc(o.summary)}</p><ul class="ob">` +
+            show.map(b => {
+                const open = ui.menu === b.hash, d = `data-hash="${esc(b.hash)}"`;
+                return `<li class="${b.kind === 'red_flag' ? 'red' : ''}${b.read ? ' off' : ''}${open || b.rating || b.note ? ' has' : ''}"><span class="ot">${esc(b.text)}</span>${b.rating ? `<span class="mark">${b.rating === 'up' ? '👍' : '👎'}</span>` : ''}${b.note ? '<span class="mark" title="You left a note">✎</span>' : ''}${p.deidentified ? '' : `<button class="more" data-more="1" ${d} aria-label="Rate, add a note, or mark read" aria-expanded="${open}">…</button>`}</li>` +
+                    (open ? `<li class="fb"><div class="fbrow"><button class="${b.rating === 'up' ? 'on' : ''}" data-rate="up" ${d} aria-pressed="${b.rating === 'up'}">👍 Useful</button><button class="${b.rating === 'down' ? 'on' : ''}" data-rate="down" ${d} aria-pressed="${b.rating === 'down'}">👎 Not useful</button><span class="sp"></span><button data-read="1" ${d}>${b.read ? 'Mark unread' : 'Mark read'}</button><button data-more="1" ${d}>Done</button></div><input id="irFbNote" data-fb="1" ${d} autocomplete="off" value="${esc(b.note || '')}" placeholder="Note about this suggestion (stored, does not change the bullet)" aria-label="Note about this suggestion"></li>` : '');
+            }).join('') +
+            o.notes.map(n => `<li class="mine"><input data-note="${n.id}" autocomplete="off" value="${esc(n.text)}" aria-label="Note"${dis}>${p.deidentified ? '' : `<button class="x" data-delnote="${n.id}" aria-label="Remove note">×</button>`}</li>`).join('') +
+            (p.deidentified ? '' : '<li class="mine"><input id="irNoteNew" autocomplete="off" placeholder="Add a note, then press Enter" aria-label="New note"></li>') + '</ul>' +
+            (read.length ? `<button class="irw-link" data-act="showhid">${ui.showHid ? 'Hide' : 'Show'} ${read.length} marked read</button>` : '');
+    }
+
+    // ---- Outputs ----
+    const outName = key => (IR.boot.outputs.find(o => o[0] === key) || [key, key])[1];
+    function renderOutputs() {
+        const p = P();
+        $('irOutCol').hidden = !p;
+        if (!p) return;
+        $('irOtabs').innerHTML = IR.boot.outputs.map(([k, t]) => `<button class="otab${k === ui.out ? ' active' : ''}" data-out="${k}" role="tab" aria-selected="${k === ui.out}">${esc(t)}</button>`).join('');
+        const d = p.drafts[ui.out], ta = $('irOutText');
+        ta.readOnly = !!p.deidentified;
+        if (d && (!d.stale || d.edited || p.deidentified)) return showDraft(d);
+        if (p.deidentified) { ta.value = ''; ta.placeholder = 'This output was never built for this patient.'; $('irStale').hidden = true; $('irOutMeta').textContent = ''; $('irConfirmBox').hidden = true; return; }
+        build(ui.out, false);
+    }
+    function showDraft(d) {
+        const ta = $('irOutText');
+        ta.disabled = false;
+        ta.placeholder = '';
+        if (ta.value !== d.text) ta.value = d.text;
+        $('irStale').hidden = !d.edited;
+        $('irOutMeta').textContent = d.model_name ? 'Built by ' + d.model_name : '';
+        const box = $('irConfirmBox'), items = d.to_confirm || [];
+        box.hidden = !items.length || d.edited;
+        box.innerHTML = items.length ? '<div class="confirm-head">To confirm</div><ul class="confirm">' + items.map(i => '<li>' + esc(i) + '</li>').join('') + '</ul>' : '';
+    }
+    // Build (or rebuild) one output. A build that finishes after the resident
+    // has moved to another patient or tab is kept for later, not shown.
+    function build(key, rebuild) {
+        const id = IR.sel, ta = $('irOutText');
+        ta.value = '';
+        ta.placeholder = 'Building the ' + outName(key).toLowerCase() + '…';
+        ta.disabled = true;
+        $('irStale').hidden = true; $('irConfirmBox').hidden = true; $('irOutMeta').textContent = '';
+        const run = call('/patients/' + id + '/outputs/' + key, 'POST', { today: today(), rebuild })
+            .then(d => {
+                if (IR.sel !== id) return null;
+                P().drafts[key] = d.draft;
+                if (key === 'blurb') { P().overview.summary = d.draft.text; renderOverview(); refreshRows(); }
+                if (ui.out === key && ui.building === run) showDraft(d.draft);
+                return d.draft;
+            })
+            .catch(e => {
+                if (IR.sel === id && ui.out === key && ui.building === run) { ta.disabled = false; ta.placeholder = 'Could not build this output: ' + e.message + ' Click the tab to try again.'; }
+                return null;
+            })
+            .finally(() => { if (ui.building === run) ui.building = null; });
+        ui.building = run;
+        return run;
+    }
+    // Edits are kept as typed (after a short pause) until the resident rebuilds
+    let saveTimer = null, saveFn = null;
+    function queueSave() {
+        const id = IR.sel, key = ui.out, text = $('irOutText').value;
+        clearTimeout(saveTimer);
+        saveFn = async () => {
+            saveFn = null;
+            try {
+                const d = await call('/patients/' + id + '/outputs/' + key, 'PUT', { text });
+                if (IR.sel !== id || !P().drafts[key]) return;
+                Object.assign(P().drafts[key], { text, edited: d.edited });
+                if (ui.out === key && $('irOutText').value === text) { $('irStale').hidden = !d.edited; $('irConfirmBox').hidden = d.edited || !(P().drafts[key].to_confirm || []).length; }
+            } catch (e) { flash('irFlash', 'Could not save your edit: ' + e.message, true); }
+        };
+        saveTimer = setTimeout(() => saveFn && saveFn(), 700);
+    }
+    const flushSave = () => { clearTimeout(saveTimer); return saveFn ? saveFn() : Promise.resolve(); };
+    // Double-click: copy what is on screen and store it as a note version
+    async function copyOutput() {
+        const id = IR.sel, key = ui.out;
+        if (ui.building) await ui.building;
+        await flushSave();
+        if (IR.sel !== id || ui.out !== key) return;
+        const text = $('irOutText').value;
+        if (!text.trim()) return flash('irFlash', 'Nothing to copy yet', true);
+        let copied = true;
+        try { await navigator.clipboard.writeText(text); } catch (e) { copied = false; }
+        try {
+            await call('/patients/' + id + '/outputs/' + key + '/copy', 'POST', { text });
+            flash('irFlash', copied ? outName(key) + ' copied' : 'Copying was blocked. Select the text and copy it.', !copied);
+        } catch (e) { flash('irFlash', (copied ? 'Copied, but the version was not stored: ' : 'Not copied: ') + e.message, true); }
+    }
+
+    // ---- After any change to the filed data or the plan ----
+    async function refreshRows() {
+        try { await IR.loadPatients(); renderRail(); } catch (e) { /* the rail keeps what it has */ }
+    }
+    let derivedTimer = null;
+    // The Overview and the output on screen follow the data: rewritten a
+    // moment after the last change, unless the resident edited the output.
+    function refreshDerived() {
+        clearTimeout(derivedTimer);
+        derivedTimer = setTimeout(async () => {
+            const id = IR.sel, p = P();
+            if (!p || p.deidentified || currentPage !== 'ir-patients') return;
+            if (p.overview.stale) {
+                ui.refreshing = true; renderOverview();
+                try {
+                    const d = await call('/patients/' + id + '/overview', 'POST', { today: today() });
+                    if (IR.sel === id) { P().overview = d.patient.overview; refreshRows(); }
+                } catch (e) { flash('irFlash0', 'The Overview could not be updated: ' + e.message, true); }
+                ui.refreshing = false;
+                if (IR.sel === id) keepFocus(renderOverview);
+            }
+            const d = IR.sel === id && P().drafts[ui.out];
+            if (d && d.stale && !d.edited && !ui.building) build(ui.out, false);
+        }, 900);
+    }
+    // Re-render a card without losing the caret in one of its inputs
+    function keepFocus(render) {
+        const a = document.activeElement, sel = a && host.contains(a) && (a.id ? '#' + a.id : a.dataset.note ? `[data-note="${a.dataset.note}"]` : null);
+        const val = a && sel ? a.value : null, pos = a && sel ? a.selectionStart : null;
+        render();
+        if (!sel) return;
+        const b = host.querySelector(sel);
+        if (b) { b.value = val; b.focus(); try { b.setSelectionRange(pos, pos); } catch (e) { /* not a text field */ } }
+    }
+    function applyPatient(patient) {
+        IR.patient = patient; IR.sel = patient.id;
+        renderPlan(); renderOverview(); renderOutputs(); refreshRows(); refreshDerived();
+    }
+    async function savePlan(body, okMsg) {
+        const id = IR.sel;
+        try {
+            await flushSave();
+            const d = await call('/patients/' + id, 'PUT', { ...body, today: today() });
+            if (IR.sel !== id) return;
+            applyPatient(d.patient);
+            if (d.message || okMsg) flash('irFlash0', d.message || okMsg);
+            if (body.procedure_key || body.procedure_name) IR.boot.procedures = (await call('/procedures')).procedures;
+        } catch (e) {
+            flash('irFlash0', e.message, true);
+            if (IR.sel === id) renderPlan();          // put the control back where the data is
+        }
+    }
+    async function fileIt() {
+        const ta = $('irPaste'), text = ta.value, btn = $('irFileBtn');
+        if (!text.trim()) return flash('irFlash0', 'Nothing to file', true);
+        btn.disabled = true; btn.textContent = 'Filing…';
+        try {
+            await flushSave();
+            const d = await call('/file', 'POST', { text, patient_id: IR.sel, today: today() });
+            ta.value = '';
+            ui.filed = d.filed; ui.menu = null;
+            IR.boot.procedures = (await call('/procedures')).procedures;
+            renderFiled();
+            applyPatient(d.patient);
+            document.dispatchEvent(new CustomEvent('fd:ir-patient'));
+            flash('irFlash0', d.filed.case_message || 'Filed');
+        } catch (e) { flash('irFlash0', e.message, true); }
+        finally { btn.disabled = false; btn.textContent = 'File it'; }
+    }
+    async function feedback(hash, body) {
+        const id = IR.sel;
+        try {
+            const d = await call('/patients/' + id + '/overview-feedback', 'PUT', { hash, ...body });
+            if (IR.sel !== id) return;
+            const b = P().overview.bullets.find(x => x.hash === hash);
+            if (b) Object.assign(b, { rating: d.feedback.rating, note: d.feedback.note, read: d.feedback.read });
+        } catch (e) { flash('irFlash0', e.message, true); }
+    }
+
+    function renderAll() {
+        renderRail(); renderFiled(); renderPlan(); renderOverview(); renderOutputs();
+        if (!P()) $('irPlanCard').innerHTML = IR.patients.length ? '' : '<div class="card"><div class="head">No patient open</div><p class="note-sm">Paste a consult request, an H&amp;P, labs or a list row above and press File it. A paste that carries an MRN starts that patient; everything you file afterwards is sorted to the right patient the same way.</p></div>';
+    }
+    IR.views['ir-patients'] = async () => {
+        skeleton();
+        await IR.loadPatients();
+        if (IR.sel) await IR.openPatient(IR.sel, { touch: false });
+        else await IR.ensureOpen();
+        renderAll();
+        refreshDerived();
+    };
+    document.addEventListener('fd:ir-patient', () => { if (currentPage === 'ir-patients' && $('irPaste')) { renderRail(); } });
+
+    // ---- Events ----
+    host.addEventListener('click', async e => {
+        const t = e.target.closest('button');
+        if (!t || t.disabled) return;
+        if (t.dataset.pt) {
+            if (t.dataset.pt === IR.sel) return;
+            await flushSave();
+            ui.filed = null; ui.menu = null; ui.showHid = false;
+            try { await IR.openPatient(t.dataset.pt); } catch (err) { return flash('irFlash0', err.message, true); }
+            renderAll(); refreshDerived();
+            return;
+        }
+        if (t.dataset.status) { if (P().status !== t.dataset.status) savePlan({ status: t.dataset.status, via: 'status_button' }); return; }
+        if (t.dataset.pick) { ui.adjust = true; closeSug(false); return savePlan({ procedure_key: t.dataset.pick }, 'Procedure set'); }
+        if (t.dataset.addproc) { ui.adjust = true; const name = $('irProcQ').value.trim(); closeSug(false); return savePlan({ procedure_name: name }, 'Procedure added to your list'); }
+        if (t.dataset.out) {
+            if (e.detail >= 2 && t.dataset.out === ui.out) return copyOutput();
+            if (t.dataset.out === ui.out && !ui.building && P().drafts[ui.out]) return;
+            await flushSave();
+            ui.out = t.dataset.out; renderOutputs();
+            return;
+        }
+        if (t.dataset.more) { ui.menu = ui.menu === t.dataset.hash ? null : t.dataset.hash; renderOverview(); if (ui.menu) $('irFbNote').focus(); return; }
+        if (t.dataset.rate) {
+            const b = P().overview.bullets.find(x => x.hash === t.dataset.hash);
+            await feedback(t.dataset.hash, { rating: b && b.rating === t.dataset.rate ? '' : t.dataset.rate });
+            return renderOverview();
+        }
+        if (t.dataset.read) {
+            const b = P().overview.bullets.find(x => x.hash === t.dataset.hash);
+            ui.menu = null;
+            await feedback(t.dataset.hash, { read: !(b && b.read) });
+            renderOverview(); refreshRows();
+            return;
+        }
+        if (t.dataset.delnote) {
+            try { await call('/notes/' + t.dataset.delnote, 'DELETE'); } catch (err) { return flash('irFlash0', err.message, true); }
+            P().overview.notes = P().overview.notes.filter(n => String(n.id) !== t.dataset.delnote);
+            return renderOverview();
+        }
+        const a = t.dataset.act;
+        if (a === 'file') return fileIt();
+        if (a === 'showhid') { ui.showHid = !ui.showHid; return renderOverview(); }
+        if (a === 'regen') { clearTimeout(saveTimer); saveFn = null; return build(ui.out, true); }
+    });
+    host.addEventListener('input', e => {
+        const t = e.target;
+        if (t.id === 'irProcQ') { ui.sugIdx = 0; return renderSug(t.value); }
+        if (t.id === 'irOutText' && P() && P().drafts[ui.out]) { $('irStale').hidden = false; queueSave(); }
+    });
+    host.addEventListener('change', async e => {
+        const t = e.target;
+        if (locked()) return;
+        if (t.dataset.check) return savePlan({ [t.dataset.check]: t.checked });
+        if (t.dataset.plan) return savePlan({ [t.dataset.plan]: t.value });
+        if (t.dataset.fb) { await feedback(t.dataset.hash, { note: t.value }); return; }
+        if (t.dataset.note) {
+            const id = t.dataset.note, text = t.value.trim();
+            try {
+                await call('/notes/' + id, 'PUT', { text });
+                const notes = P().overview.notes;
+                if (!text) { P().overview.notes = notes.filter(n => String(n.id) !== id); keepFocus(renderOverview); }
+                else notes.find(n => String(n.id) === id).text = text;
+            } catch (err) { flash('irFlash0', err.message, true); }
+        }
+    });
+    host.addEventListener('keydown', async e => {
+        const t = e.target;
+        if (t.id === 'irFbNote' && (e.key === 'Enter' || e.key === 'Escape')) {
+            e.preventDefault();
+            if (e.key === 'Enter') await feedback(t.dataset.hash, { note: t.value });
+            ui.menu = null;
+            return renderOverview();
+        }
+        if (t.id === 'irNoteNew' && e.key === 'Enter') {
+            e.preventDefault();
+            const text = t.value.trim();
+            if (!text) return;
+            t.disabled = true;
+            try {
+                const d = await call('/patients/' + IR.sel + '/notes', 'POST', { text });
+                P().overview.notes.push(d.note);
+            } catch (err) { flash('irFlash0', err.message, true); }
+            renderOverview();
+            if ($('irNoteNew')) $('irNoteNew').focus();
+            return;
+        }
+        if (t.dataset && t.dataset.note && e.key === 'Enter') { e.preventDefault(); t.blur(); if ($('irNoteNew')) $('irNoteNew').focus(); return; }
+        if (t.id === 'irPaste' && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); return fileIt(); }
+        if (t.id === 'irProcQ') {
+            const n = $('irProcSug').querySelectorAll('button').length;
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                ui.sugIdx = (ui.sugIdx + (e.key === 'ArrowDown' ? 1 : n - 1)) % Math.max(n, 1);
+                renderSug(t.value === procLabel() ? '' : t.value);
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const b = $('irProcSug').querySelector('.hi') || $('irProcSug').querySelector('button');
+                if (b) b.click();
+            } else if (e.key === 'Escape') { closeSug(true); t.blur(); }
+        }
+    });
+    host.addEventListener('focusin', e => { if (e.target.id === 'irProcQ') { e.target.select(); ui.sugIdx = 0; renderSug(''); } });
+    host.addEventListener('focusout', e => {
+        if (e.target.id === 'irProcQ') setTimeout(() => { if (document.activeElement !== $('irProcQ')) closeSug(true); }, 150);
+    });
+    // Keep focus in the box while a suggestion is being clicked
+    host.addEventListener('mousedown', e => { if (e.target.closest('.clist')) e.preventDefault(); });
+    host.addEventListener('toggle', e => {
+        if (e.target.id === 'irAdjust') ui.adjust = e.target.open;
+        if (e.target.id === 'irFiledData') ui.showData = e.target.open;
+    }, true);
+    // Leaving the tab or the page must not lose the last keystrokes
+    document.addEventListener('fd:page', () => { flushSave(); });
+    window.addEventListener('pagehide', () => { flushSave(); });
+})();
+
+// ==================== Guideline reference (read-only) ====================
+// One renderer, used by IR › Workbook and by Settings › IR.
+(() => {
+    'use strict';
+    const IR = window.FDIr;
+    const { esc } = IR;
+    const tbl = (heads, rows, empty) => '<div class="scroll"><table><thead><tr>' + heads.map(h => '<th>' + h + '</th>').join('') + '</tr></thead><tbody>' +
+        (rows.length ? rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('')
+            : '<tr><td colspan="' + heads.length + '" class="dim">' + empty + '</td></tr>') + '</tbody></table></div>';
+    IR.tbl = tbl;
+    IR.referenceHtml = (ref, sources, procedures) => {
+        const B = ref.bleeding || {}, A = ref.antibiotics || {}, N = ref.fasting || {}, lo = B.low || {}, hi = B.high || {};
+        const src = k => {
+            const s = (sources || {})[k] || {};
+            return '<p class="src-line">' + esc(s.source || '') + (s.verified_at ? ' · checked against the paper ' + esc(String(s.verified_at).slice(0, 10)) : ' · not yet checked against the paper') + '</p>';
+        };
+        return '<div class="h2">Bleeding risk and lab thresholds</div>' + src('bleeding') +
+            tbl(['Category', 'Procedures', 'INR', 'Platelets', 'Labs', 'Blood thinners'], [
+                ['Low', esc(B.low_risk_examples || ''), esc(lo.inrText || ''), 'Transfuse if under ' + esc(lo.plt), esc(lo.labs || ''), esc(lo.meds || '')],
+                ['High', esc(B.high_risk_examples || ''), esc(hi.inrText || ''), 'Transfuse if under ' + esc(hi.plt), esc(hi.labs || ''), 'Hold as below']], '') +
+            '<div class="h2">Holds before a high-risk procedure</div>' +
+            tbl(['Drug', 'Hold', 'Restart'], Object.entries(B.holds_before_high_risk || {}).map(([m, h]) => [esc(m), esc(h.hold), esc(h.restart)]), '') +
+            '<div class="h2">Antibiotic prophylaxis</div>' + src('antibiotics') + '<p class="src-line">' + esc(A.timing || '') + '</p>' +
+            tbl(['Procedure', 'Routine prophylaxis', 'Agent', 'Note'], procedures.filter(x => x.bleeding_risk || x.custom).map(x => {
+                const a = x.abx || {};
+                return [esc(x.name) + (x.custom ? ' <span class="dim">(added by you)</span>' : ''), { yes: 'Yes', no: 'No', cond: 'Depends', na: 'No entry' }[a.k] || 'No entry',
+                    esc(a.k === 'yes' || a.k === 'cond' ? a.agent || '' : ''), esc(a.note || '')];
+            }), '') +
+            '<div class="h2">Fasting before sedation</div>' + src('fasting') +
+            tbl(['Intake', 'Minimum fast'], (N.rows || []).map(r => r.map(esc)), '');
+    };
+})();
+
+// ==================== Settings › IR: procedures you added, guideline reference ====================
+(() => {
+    'use strict';
+    const IR = window.FDIr;
+    const { $, esc, call } = IR;
+    const CONSENT = ['proc', 'purpose', 'benefit', 'chance', 'risks', 'options'];
+    let rows = [];
+    const current = () => rows.find(x => x.key === $('irProcSelect').value);
+    const status = (msg, err) => { const el = $('irProcStatus'); el.textContent = msg || ''; el.className = 'status' + (err ? ' error' : ''); };
+    function fill() {
+        const x = current();
+        $('irProcFields').hidden = !x;
+        if (!x) return;
+        const a = x.abx || {}, c = x.consent || {}, b = x.brief_op || {};
+        $('irProcShort').value = x.short_name;
+        $('irProcRisk').value = x.bleeding_risk || '';
+        $('irProcCpt').value = x.suggested_cpt || '';
+        $('irProcSed').value = x.default_sedation || 'Moderate';
+        $('irProcAbxK').value = a.k || 'na';
+        $('irProcAbxAgent').value = a.agent || '';
+        $('irProcAbxNote').value = a.note || '';
+        for (const k of CONSENT) $('irProcC_' + k).value = c[k] || '';
+        $('irProcFindings').value = b.findings || '';
+        $('irProcPost').value = (b.post_plan || []).join('\n');
+        $('irProcRecontact').value = b.recontact_for || '';
+        status('');
+    }
+    async function load() {
+        try {
+            const boot = await IR.ensureBoot();
+            boot.procedures = (await call('/procedures')).procedures;
+            $('irRefSettings').innerHTML = IR.referenceHtml(boot.reference, boot.reference_sources, boot.procedures);
+            const keep = $('irProcSelect').value;
+            rows = boot.procedures.filter(x => x.custom);
+            $('irProcSed').innerHTML = boot.sedations.map(s => '<option>' + esc(s) + '</option>').join('');
+            $('irProcSelect').innerHTML = rows.length
+                ? rows.map(x => '<option value="' + esc(x.key) + '">' + esc(x.name) + (x.bleeding_risk ? '' : ' — not set yet') + '</option>').join('')
+                : '<option value="">None yet — type a new procedure in the IR procedure box to add one</option>';
+            $('irProcSelect').disabled = !rows.length;
+            if (rows.some(x => x.key === keep)) $('irProcSelect').value = keep;
+            fill();
+        } catch (e) {
+            $('irProcFields').hidden = true;
+            $('irRefSettings').innerHTML = '<div class="irw-error" style="margin:0">' + esc(e.message) + '</div>';
+        }
+    }
+    $('irProcSelect').addEventListener('change', fill);
+    $('irProcSaveBtn').addEventListener('click', async () => {
+        const x = current();
+        if (!x) return;
+        status('Saving…');
+        try {
+            const d = await call('/procedures/' + encodeURIComponent(x.key), 'PUT', {
+                short_name: $('irProcShort').value, bleeding_risk: $('irProcRisk').value, suggested_cpt: $('irProcCpt').value,
+                default_sedation: $('irProcSed').value,
+                abx: { k: $('irProcAbxK').value, agent: $('irProcAbxAgent').value, note: $('irProcAbxNote').value },
+                consent: Object.fromEntries(CONSENT.map(k => [k, $('irProcC_' + k).value])),
+                brief_op: { findings: $('irProcFindings').value, recontact_for: $('irProcRecontact').value, post_plan: $('irProcPost').value.split('\n') }
+            });
+            rows = rows.map(r => (r.key === d.procedure.key ? d.procedure : r));
+            await load();
+            status('Saved — applies to the next note and Overview for patients with this procedure.');
+        } catch (e) { status(e.message, true); }
+    });
+    document.addEventListener('fd:page', e => { if (e.detail.page === 'settings') load(); });
+})();

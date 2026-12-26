@@ -143,14 +143,21 @@ module.exports = function mountIrWorkspace(app, deps) {
     client.query(`update ir_note_drafts set stale = true where patient_id = $1`, [id])
   ]);
 
-  // One line for the List and the rail when no Brief summary has been built yet
-  function fallbackBlurb(o, proc, ref) {
+  // The brief summary by rule: what the Overview and the List show until the
+  // Brief summary output has been built for the current data (and whenever
+  // that one is out of date). Always current, never a model call.
+  function ruleBlurb(o, proc, ref) {
     const f = S.mapStrings(o.facts, t => S.restore(t, o.map));
+    const l = f.labs;
     const sx = f.sex === 'female' ? 'F' : f.sex === 'male' ? 'M' : '';
     const who = `${displayName(o)}${o.ident && o.ident.mrn ? ' ' + o.ident.mrn : ''}${f.loc ? ` (${f.loc})` : ''}`;
     const hx = [f.age ? `${f.age} yo${sx ? ' ' + sx : ''}` : '', f.hx ? `w/ ${f.hx}` : ''].filter(Boolean).join(' ');
-    return `${who}${hx ? ' — ' + hx + '.' : ' —'} Plan: ${S.planShort(planOf(o.row, f), proc, ref)}`;
+    const set = [['WBC', l.wbc], ['Hgb', l.hgb], ['plt', l.plt], ['Cr', l.cr]].filter(e => e[1]).map(e => e.join(' ')).join(', ');
+    const labs = [set ? set + (l.date ? ` (${l.date})` : '') : '', l.inr ? `INR ${l.inr}${l.inr_date ? ` (${l.inr_date})` : ''}` : ''].filter(Boolean).join(', ');
+    return `${who} —${hx ? ' ' + hx + '.' : ''}${labs ? ' ' + labs + '.' : ''}${f.meds.length ? ` On ${f.meds.join(', ')}.` : ''} Plan: ${S.planShort(planOf(o.row, f), proc, ref)}`;
   }
+  // A built Brief summary stands in for the rule line only while it is current (or the resident edited it)
+  const blurbCurrent = d => !!d && (!d.stale || d.edited);
 
   // The full patient for the Patients tab, everything restored for the screen
   async function patientDetail(id, { touch = false } = {}) {
@@ -180,12 +187,13 @@ module.exports = function mountIrWorkspace(app, deps) {
       name: { last, first, display: displayName(o) }, mrn: (o.ident && o.ident.mrn) || '',
       status: o.row.status, outpatient: o.row.outpatient, sedation: o.row.sedation, attending: o.row.attending,
       consented: o.row.consented, complete: o.row.complete, scrubbed_in: o.row.scrubbed_in,
-      procedure: { key: proc.key, name: proc.name, short_name: proc.short_name, bleeding_risk: proc.bleeding_risk, custom: !!proc.custom },
+      procedure: { key: proc.key, name: proc.name, short_name: proc.short_name, bleeding_risk: proc.bleeding_risk, custom: !!proc.custom,
+        // A custom procedure with nothing set yet: the UI says so instead of guessing
+        no_reference: !!proc.custom && !proc.bleeding_risk && !Object.keys(proc.consent || {}).length },
       facts,
       sources: inputs.map(i => ({ id: i.id, slot: i.slot, label: S.SLOT_LABEL[i.slot] || i.slot, chars: i.chars, created_at: i.created_at })),
       overview: {
-        summary: draftView.blurb ? draftView.blurb.text : fallbackBlurb(o, proc, ref),
-        summary_built: !!draftView.blurb && !draftView.blurb.stale,
+        summary: blurbCurrent(draftView.blurb) ? draftView.blurb.text : ruleBlurb(o, proc, ref),
         stale: o.row.overview_stale, generated_at: o.row.overview_at,
         bullets: (o.row.overview || []).map(b => {
           const f = fb[b.hash];
@@ -204,7 +212,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     const [rows, procedures, { ref }, blurbs, reads] = await Promise.all([
       db.many(`select * from ir_patients order by created_at`),
       loadProcedures(), loadReference(),
-      db.many(`select patient_id, text_redacted, map_ct, map_iv, map_tag from ir_note_drafts where doc_key = 'blurb'`),
+      db.many(`select patient_id, text_redacted, map_ct, map_iv, map_tag from ir_note_drafts where doc_key = 'blurb' and (not stale or edited)`),
       db.many(`select patient_id, suggestion_hash from ir_overview_feedback where read`)
     ]);
     const blurbOf = Object.fromEntries(blurbs.map(b => [b.patient_id, b]));
@@ -220,7 +228,7 @@ module.exports = function mountIrWorkspace(app, deps) {
         status: row.status, outpatient: row.outpatient, complete: row.complete,
         procedure: proc.short_name, loc: S.restore(o.facts.loc, o.map) || '',
         flags: open.filter(x => x.kind === 'red_flag').length, needed: open.filter(x => x.kind === 'need').length,
-        blurb: b ? S.restore(b.text_redacted, S.openMap(b)) : fallbackBlurb(o, proc, ref),
+        blurb: b ? S.restore(b.text_redacted, S.openMap(b)) : ruleBlurb(o, proc, ref),
         last_opened_at: row.last_opened_at, created_at: row.created_at
       };
     });
@@ -821,7 +829,7 @@ module.exports = function mountIrWorkspace(app, deps) {
       db.many(`select text_redacted, map_ct, map_iv, map_tag from ir_overview_notes where patient_id = $1 order by sort_order, id`, [o.row.id]),
       db.many(`select i.patient_id, i.slot, i.text_redacted, i.map_ct, i.map_iv, i.map_tag from ir_inputs i order by i.created_at desc, i.id desc limit 5`),
       db.many(`select role, content_redacted, map_ct, map_iv, map_tag from ir_chat_messages where patient_id = $1 order by created_at desc, id desc limit $2`, [o.row.id, CHAT_HISTORY]),
-      db.many(`select patient_id, text_redacted, map_ct, map_iv, map_tag from ir_note_drafts where doc_key = 'blurb' and not stale`)
+      db.many(`select patient_id, text_redacted, map_ct, map_iv, map_tag from ir_note_drafts where doc_key = 'blurb' and (not stale or edited)`)
     ]);
     const others = all.map(opened);
     const tokenName = x => (x.ident ? nameTokens(state, x.ident).last_first || x.row.record_no : x.row.record_no);

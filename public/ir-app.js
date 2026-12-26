@@ -20,9 +20,7 @@
         boot: null,            // { procedures, reference, outputs, statuses, sedations, roles }
         patients: [],          // light rows for the rail, the List and the chat dropdown
         sel: null,             // id of the open patient
-        shift: null,           // the current shift { id, shift_date }, or null before the first one
-        onShift: [],           // the current shift's patients (the chat's dropdown)
-        showAll: false,        // "All patients": the rail and List ignore the shift
+        shift: null,           // the current shift { id, shift_date, shift_type, name }, or null before the first one
         patient: null,         // the open patient, in full
         views: {}              // tab → render function, filled in by each section below
     };
@@ -33,15 +31,12 @@
         if (!IR.boot) IR.boot = await call('/bootstrap');
         return IR.boot;
     }
-    // One call brings every patient, each marked on_shift. The rail and the
-    // List show the current shift's unless "All patients" is on; the chat's
-    // dropdown always follows the shift.
+    // The rail, the List and the chat's dropdown all show the same rows: the
+    // current shift's patients (everyone, before the first shift).
     async function loadPatients() {
-        const d = await call('/patients?all=1');
-        const all = d.patients || [];
+        const d = await call('/patients');
+        IR.patients = d.patients || [];
         IR.shift = d.shift || null;
-        IR.onShift = all.filter(p => p.on_shift);
-        IR.patients = IR.showAll ? all : IR.onShift;
         if (IR.sel && !IR.patients.some(p => p.id === IR.sel)) { IR.sel = null; IR.patient = null; }
         return IR.patients;
     }
@@ -120,12 +115,11 @@
         }
         mini().appendChild(chips);
     }
-    // "Whitlock, Marian · 48213377 · G tube · Ready", from the decrypted
-    // identifiers. When they cannot be read (de-identified, key gone) the
-    // server sends the record number as the name and no MRN, so the label
-    // falls back to "IR-0007 · G tube · Ready". For the screen only: the chat
-    // request carries the patient's id, never this text.
-    const patientLabel = p => [p.name, p.deidentified ? '' : p.mrn, p.procedure, STATUS[p.status]].filter(Boolean).join(' · ');
+    // "Whitlock · 48213377": last name and MRN, from the decrypted identifiers.
+    // When they cannot be read (de-identified, key gone) the label is the
+    // record number, "IR-0007". For the screen only: the chat request carries
+    // the patient's id, never this text.
+    const patientLabel = p => (p.deidentified || !(p.last || p.mrn) ? p.record_no : [p.last, p.mrn].filter(Boolean).join(' · '));
     let chatBusy = false;
     const provider = {
         sub: 'also sees the list, the schedule and recent pastes',
@@ -133,8 +127,7 @@
         placeholder: 'Ask a question',
         async options() {
             await loadPatients();
-            // The dropdown is the current shift's list, whatever the rail is showing
-            const rows = byOpened(IR.onShift);
+            const rows = byOpened();
             if (!rows.length) return { html: '<option value="">' + (IR.shift ? 'No patients on this shift' : 'No patients yet') + '</option>', value: '', disabled: true };
             if (!IR.sel || !rows.some(p => p.id === IR.sel)) await openPatient(rows[0].id, { touch: false });
             return {
@@ -205,9 +198,13 @@
     function skeleton() {
         if ($('irPaste')) return;
         host.innerHTML = `
-<aside class="rail" aria-label="Patients"><div class="shiftbar" id="irShiftBar"></div><div class="rail-list" id="irRail"></div></aside>
+<aside class="rail" id="irRail" aria-label="Patients"></aside>
 <div class="work"><div class="cols">
   <div class="col">
+    <div class="panel">
+      <div class="panel-title">Shift</div>
+      <div class="shift-row"><div class="shift-name" id="irShiftName">No shift</div><button class="ghost" id="irNewShiftBtn" data-act="shift-new">Start New Shift</button></div>
+    </div>
     <div class="card stack">
       <div class="head">Paste <span class="sub">notes, labs, imaging, list rows, or your plan in a sentence</span></div>
       <textarea id="irPaste" spellcheck="false" autocomplete="off" aria-label="Paste chart text or type the plan" placeholder="Paste anything here. A new MRN starts a new patient, a known MRN goes to that patient, and text with no MRN goes to the patient you have open."></textarea>
@@ -235,48 +232,44 @@
         if (!rail) return;
         rail.innerHTML = IR.patients.length ? IR.patients.map(p =>
             `<button class="pt s-${sClass(p.status)}${p.id === IR.sel ? ' sel' : ''}" data-pt="${esc(p.id)}"><span class="nm">${esc(p.name)}</span><span class="pr">${esc(p.procedure)}${p.loc ? ' · ' + esc(p.loc) : ''}</span><span class="row"><span class="pill ${sClass(p.status)}">${STATUS[p.status]}</span>${p.complete ? '<span class="pill done">✓ Done</span>' : ''}${p.deidentified ? '<span class="pill deid">De-identified</span>' : ''}${p.flags ? `<span class="count red">${plural(p.flags, 'flag')}</span>` : ''}${p.needed ? `<span class="count">${p.needed} needed</span>` : ''}</span></button>`).join('')
-            : `<div class="rail-empty">${IR.shift && !IR.showAll ? 'No patients on this shift yet. Paste a consult and press File it, or turn on All patients.' : 'No patients yet. Paste a consult and press File it.'}</div>`;
-        renderShiftBar();
+            : `<div class="rail-empty">${IR.shift ? 'No patients on this shift yet. Paste a consult and press File it.' : 'No patients yet. Paste a consult and press File it.'}</div>`;
+        renderShiftCard();
     }
 
     // ---- Shift ----
-    // The date of the working list. Starting a shift offers the patients of
-    // the latest earlier shift to carry over, whatever the gap. Patients
-    // left behind stay on their old shift.
-    const shiftUi = { open: false, date: '', info: null, groups: null, checked: new Set(), busy: false, error: '' };
-    function renderShiftBar() {
-        const bar = $('irShiftBar');
-        if (!bar) return;
-        let panel = '';
-        if (shiftUi.open) {
-            const i = shiftUi.info, g = shiftUi.groups;
-            let body = '<p class="note-sm">Loading…</p>';
-            if (shiftUi.error) body = `<p class="note-sm err">${esc(shiftUi.error)}</p>`;
-            else if (i) {
-                const verb = i.existing ? 'Open shift' : 'Start shift';
-                if (i.carry && g && g.length) {
-                    body = `<div class="carry-head">Carry over from ${esc(IR.shiftLabel(i.previous.shift_date))}</div>` +
-                        g.map(grp => `<div class="carry-group"><div class="carry-status"><span class="pill ${sClass(grp.status)}">${esc(grp.label)}</span></div>` +
-                            grp.patients.map(p => `<label class="carry-row"><input type="checkbox" data-carry="${esc(p.id)}"${shiftUi.checked.has(p.id) ? ' checked' : ''}><span class="nm">${esc(p.name)}</span><span class="pr">${esc(p.procedure)}${p.complete ? ' · done' : ''}</span></label>`).join('') + '</div>').join('') +
-                        `<button class="primary" data-act="shift-carry"${shiftUi.busy ? ' disabled' : ''}>${verb} with ${plural(shiftUi.checked.size, 'patient')}</button>` +
-                        `<button class="irw-link" data-act="shift-empty"${shiftUi.busy ? ' disabled' : ''}>${i.existing ? 'Open without carrying anyone over' : 'Also start empty'}</button>` +
-                        '<p class="note-sm">Patients you leave unticked stay on the earlier shift. Find them under All patients.</p>';
-                } else {
-                    const why = !i.previous ? (i.existing ? '' : 'No earlier shift to carry over from.')
-                        : `Nobody is left on ${IR.shiftLabel(i.previous.shift_date)} to carry over.`;
-                    body = `<button class="primary" data-act="shift-empty"${shiftUi.busy ? ' disabled' : ''}>${verb}</button>` +
-                        `<p class="note-sm">${esc(why)}${i.existing ? ' This date already has a shift; opening it shows its patients.' : ' The list starts empty. Earlier patients stay on their shift, under All patients.'}</p>`;
-                }
-            }
-            panel = `<div class="shift-panel" id="irShiftPanel"><label>Shift date<input type="date" id="irShiftDate" value="${esc(shiftUi.date)}"></label>${body}</div>`;
-        }
-        bar.innerHTML = `<button class="shift-btn" data-act="shift-toggle" aria-expanded="${shiftUi.open}"><span class="lbl">Shift</span><b>${esc(IR.shiftLabel(IR.shift && IR.shift.shift_date))}</b></button>` +
-            `<label class="all-toggle"><input type="checkbox" id="irShowAll"${IR.showAll ? ' checked' : ''}>All patients</label>${panel}`;
+    // The same card and dialog as the DR Draft page's shift (same markup and
+    // classes). Starting a shift offers the patients of the latest earlier
+    // shift to carry over; the ones left unticked stay on that shift.
+    const shiftUi = { date: '', info: null, groups: null, checked: new Set(), busy: false, error: '' };
+    const sm = { modal: $('irShiftModal'), date: $('irShiftDate'), type: $('irShiftType'), carry: $('irShiftCarry'), create: $('irShiftCreate'), cancel: $('irShiftCancel') };
+    function renderShiftCard() {
+        const el = $('irShiftName');
+        if (el) el.textContent = IR.shift ? IR.shift.name : 'No shift';
     }
-    async function loadShiftPanel() {
+    function renderShiftModal() {
+        const i = shiftUi.info, g = shiftUi.groups;
+        const carrying = !!(i && i.carry && g && g.length);
+        let body = '<p>Loading…</p>';
+        if (shiftUi.error) body = `<p class="err">${esc(shiftUi.error)}</p>`;
+        else if (carrying) {
+            body = `<div class="carry-head">Carry over from ${esc(IR.shiftLabel(i.previous.shift_date))}</div><div class="carry-list">` +
+                g.map(grp => `<div class="carry-group"><div class="carry-status"><span class="pill ${sClass(grp.status)}">${esc(grp.label)}</span></div>` +
+                    grp.patients.map(p => `<label class="carry-row"><input type="checkbox" data-carry="${esc(p.id)}"${shiftUi.checked.has(p.id) ? ' checked' : ''}><span class="nm">${esc(p.name)}</span><span class="pr">${esc(p.record_no)} · ${esc(p.procedure)}${p.complete ? ' · done' : ''}</span></label>`).join('') + '</div>').join('') +
+                `</div><button type="button" class="irw-link" id="irShiftEmpty"${shiftUi.busy ? ' disabled' : ''}>${i.existing ? 'Open without carrying anyone over' : 'Also start empty'}</button>` +
+                '<p>Patients you leave unticked stay on the earlier shift, in the Workbook.</p>';
+        } else if (i) {
+            const why = !i.previous ? (i.existing ? '' : 'No earlier shift to carry over from.') : `Nobody is left on ${IR.shiftLabel(i.previous.shift_date)} to carry over.`;
+            body = `<p>${esc(why)}${i.existing ? ' This date already has a shift; opening it shows its patients.' : ' The list starts empty.'}</p>`;
+        }
+        sm.carry.innerHTML = body;
+        const verb = i && i.existing ? 'Open shift' : 'Start shift';
+        sm.create.textContent = carrying ? `${verb} with ${plural(shiftUi.checked.size, 'patient')}` : verb;
+        sm.create.disabled = !i || shiftUi.busy;
+    }
+    async function loadShiftModal() {
         const date = shiftUi.date;
         shiftUi.info = null; shiftUi.groups = null; shiftUi.error = ''; shiftUi.checked = new Set();
-        renderShiftBar();
+        renderShiftModal();
         try {
             const info = await call('/shifts/current?date=' + encodeURIComponent(date));
             let groups = null;
@@ -284,31 +277,44 @@
             if (shiftUi.date !== date) return;
             shiftUi.info = info; shiftUi.groups = groups;
             (groups || []).forEach(g => g.patients.forEach(p => { if (p.checked) shiftUi.checked.add(p.id); }));
+            if (info.existing) sm.type.value = info.existing.shift_type;
         } catch (e) { shiftUi.error = e.message; }
-        renderShiftBar();
+        renderShiftModal();
     }
-    function openShiftPanel() {
-        shiftUi.open = !shiftUi.open;
-        if (!shiftUi.open) return renderShiftBar();
-        shiftUi.date = today();
-        loadShiftPanel();
+    function openShiftModal() {
+        shiftUi.date = sm.date.value = today();
+        // Day from 6 to 18, as the DR shift name guesses it
+        const h = new Date().getHours();
+        sm.type.value = h >= 6 && h < 18 ? 'Day' : 'Night';
+        sm.modal.classList.add('active');
+        loadShiftModal();
     }
+    const closeShiftModal = () => sm.modal.classList.remove('active');
     async function startShift(ids) {
-        if (shiftUi.busy) return;
-        shiftUi.busy = true; renderShiftBar();
+        if (shiftUi.busy || !shiftUi.info) return;
+        shiftUi.busy = true; renderShiftModal();
         try {
             await flushSave();
-            const d = await call('/shifts', 'POST', { shift_date: shiftUi.date, carry_patient_ids: ids });
-            shiftUi.open = false;
+            const d = await call('/shifts', 'POST', { shift_date: shiftUi.date, shift_type: sm.type.value, carry_patient_ids: ids });
+            closeShiftModal();
             ui.filed = null;
             await IR.loadPatients();
             if (!IR.sel) await IR.ensureOpen();
             renderAll();
-            flash('irFlash0', 'Shift ' + IR.shiftLabel(d.shift.shift_date) + (d.carried ? ' started with ' + plural(d.carried, 'patient') : ' is open'));
+            showToast('Shift started: ' + d.shift.name + (d.carried ? ' with ' + plural(d.carried, 'patient') : ''));
         } catch (e) { shiftUi.error = e.message; }
         shiftUi.busy = false;
-        renderShiftBar();
+        renderShiftModal();
     }
+    sm.date.addEventListener('change', () => { if (sm.date.value) { shiftUi.date = sm.date.value; loadShiftModal(); } });
+    sm.cancel.addEventListener('click', closeShiftModal);
+    sm.create.addEventListener('click', () => startShift(shiftUi.groups && shiftUi.groups.length ? [...shiftUi.checked] : []));
+    sm.carry.addEventListener('change', e => {
+        if (!e.target.dataset.carry) return;
+        shiftUi.checked[e.target.checked ? 'add' : 'delete'](e.target.dataset.carry);
+        renderShiftModal();
+    });
+    sm.carry.addEventListener('click', e => { if (e.target.id === 'irShiftEmpty') startShift([]); });
 
     // ---- What File it just did ----
     function renderFiled() {
@@ -612,9 +618,7 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
             renderAll();
             return;
         }
-        if (t.dataset.act === 'shift-toggle') return openShiftPanel();
-        if (t.dataset.act === 'shift-carry') return startShift([...shiftUi.checked]);
-        if (t.dataset.act === 'shift-empty') return startShift([]);
+        if (t.dataset.act === 'shift-new') return openShiftModal();
         if (t.dataset.status) { if (P().status !== t.dataset.status) savePlan({ status: t.dataset.status, via: 'status_button' }); return; }
         if (t.dataset.pick) { ui.adjust = true; closeSug(false); return savePlan({ procedure_key: t.dataset.pick }, 'Procedure set'); }
         if (t.dataset.addproc) { ui.adjust = true; const name = $('irProcQ').value.trim(); closeSug(false); return savePlan({ procedure_name: name }, 'Procedure added to your list'); }
@@ -657,13 +661,6 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
     });
     host.addEventListener('change', async e => {
         const t = e.target;
-        if (t.id === 'irShiftDate') { if (t.value) { shiftUi.date = t.value; loadShiftPanel(); } return; }
-        if (t.dataset.carry) { shiftUi.checked[t.checked ? 'add' : 'delete'](t.dataset.carry); return renderShiftBar(); }
-        if (t.id === 'irShowAll') {
-            IR.showAll = t.checked;
-            try { await IR.loadPatients(); if (!IR.sel) await IR.ensureOpen(); } catch (err) { flash('irFlash0', err.message, true); }
-            return renderAll();
-        }
         if (locked()) return;
         if (t.dataset.check) return savePlan({ [t.dataset.check]: t.checked });
         if (t.dataset.plan) return savePlan({ [t.dataset.plan]: t.value });
@@ -840,19 +837,13 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
     const sorted = () => [...IR.patients].sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status));
     function render() {
         const rows = sorted();
-        host.innerHTML = `<div class="actions"><div class="head">Workup list <span class="sub">summaries follow each patient's filed data and status</span></div><span class="dim" style="font-size:12px">${IR.shift ? 'Shift ' + esc(IR.shiftLabel(IR.shift.shift_date)) : 'No shift'}</span><label class="all-toggle"><input type="checkbox" id="irListAll"${IR.showAll ? ' checked' : ''}>All patients</label><span class="sp"></span><button class="primary" data-act="copyall"${rows.length ? '' : ' disabled'}>Copy all summaries</button></div>
+        host.innerHTML = `<div class="actions"><div class="head">Workup list <span class="sub">summaries follow each patient's filed data and status</span></div><span class="dim" style="font-size:12px">${IR.shift ? 'Shift ' + esc(IR.shift.name) : 'No shift'}</span><span class="sp"></span><button class="primary" data-act="copyall"${rows.length ? '' : ' disabled'}>Copy all summaries</button></div>
 <div class="legend"><span><i style="background:var(--ok)"></i>Ready</span><span><i style="background:var(--amber)"></i>Pending</span><span><i style="background:#f2f2f2"></i>Indeterminate</span><span><i style="background:var(--bad)"></i>Deferred</span><span><i style="background:#8a8a8a"></i>Signed off</span></div>
 <div class="card scroll"><table><thead><tr><th></th><th>Patient</th><th>Status</th><th>Brief summary</th><th></th></tr></thead><tbody>${rows.length ? rows.map(p =>
             `<tr><td class="stripe s-${sClass(p.status)}"></td><td class="num"><b>${esc(p.name)}</b><br><span style="color:var(--muted)">${esc(p.mrn || (p.deidentified ? 'de-identified' : '***'))}</span></td><td><span class="pill ${sClass(p.status)}">${STATUS[p.status]}</span>${p.complete ? '<br><span class="pill done" style="display:inline-block;margin-top:5px">✓ Done</span>' : ''}</td><td class="blurb">${esc(p.blurb)}</td><td><button class="ghost" data-open="${esc(p.id)}">Open</button></td></tr>`).join('')
-            : `<tr><td></td><td colspan="4" class="dim">${IR.shift && !IR.showAll ? 'No patients on this shift. Turn on All patients to see earlier ones.' : 'No patients yet. File a paste on the Patients tab to start one.'}</td></tr>`}</tbody></table></div>`;
+            : `<tr><td></td><td colspan="4" class="dim">${IR.shift ? 'No patients on this shift yet. File a paste on the Patients tab to start one.' : 'No patients yet. File a paste on the Patients tab to start one.'}</td></tr>`}</tbody></table></div>`;
     }
     IR.views['ir-list'] = async () => { await IR.loadPatients(); render(); };
-    host.addEventListener('change', async e => {
-        if (e.target.id !== 'irListAll') return;
-        IR.showAll = e.target.checked;
-        try { await IR.loadPatients(); } catch (err) { showToast(err.message, 4000); }
-        render();
-    });
     host.addEventListener('click', async e => {
         const t = e.target.closest('button');
         if (!t) return;

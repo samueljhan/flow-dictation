@@ -506,8 +506,10 @@ create table if not exists ir_shifts (
   shift_date date not null unique,
   started_at timestamptz not null default now(),          -- the most recently started shift is the current one
   carried_from_shift_id bigint references ir_shifts(id) on delete set null,
-  note text not null default ''
+  note text not null default '',
+  shift_type text not null default 'Day' check (shift_type in ('Day', 'Night'))   -- the label beside the date: '2026-12-26 Day'
 );
+alter table ir_shifts add column if not exists shift_type text not null default 'Day' check (shift_type in ('Day', 'Night'));
 
 create table if not exists ir_patients (
   id uuid primary key default gen_random_uuid(),

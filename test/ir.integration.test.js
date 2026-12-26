@@ -359,7 +359,7 @@ test('IR workspace', { skip: harness.skip }, async t => {
     // Neither is in the request body the chat sends the model (system or
     // message) nor in anything it logs.
     const shownRows = (await h.api('GET /api/ir/patients')).body.patients;
-    assert.deepEqual(shownRows.map(x => [x.name, x.mrn]).sort(), [['Delacroix, Jean', '70551234'], ['Whitlock, Marian', '48213377']]);
+    assert.deepEqual(shownRows.map(x => [x.name, x.last, x.mrn]).sort(), [['Delacroix, Jean', 'Delacroix', '70551234'], ['Whitlock, Marian', 'Whitlock', '48213377']]);
     const logged = [], real = { log: console.log, warn: console.warn, error: console.error };
     for (const k of Object.keys(real)) console[k] = (...a) => { logged.push(a.map(String).join(' ')); };
     let asked;
@@ -654,10 +654,12 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.equal(first.status, 200);
     assert.deepEqual([first.body.shift.shift_date, first.body.carried, first.body.patients.length], ['2026-12-26', 0, 0]);
     assert.deepEqual(await ids(), []);
-    const all = (await h.api('GET /api/ir/patients?all=1')).body;
-    assert.deepEqual(all.patients.map(x => x.name).sort(), everyone);                 // "All patients"
-    assert.ok(all.patients.every(x => x.on_shift === false));
-    assert.equal(all.shift.shift_date, '2026-12-26');
+    // There is no way to list them from the rail or the List any more (?all=1 is ignored);
+    // they stay in the Workbook, off the shift
+    const listed = (await h.api('GET /api/ir/patients?all=1')).body;
+    assert.deepEqual([listed.patients.length, listed.shift.shift_date, listed.shift.shift_type, listed.shift.name], [0, '2026-12-26', 'Day', '2026-12-26 Day']);
+    const bookRows = (await h.api('GET /api/ir/workbook')).body.patients;
+    assert.deepEqual([bookRows.length, bookRows.filter(x => x.shift_date).length], [5, 0]);
     assert.equal((await h.db.one(`select count(*)::int as n from ir_patients`)).n, 5);
 
     // Filing puts a patient on the running shift: a new one, and a known one from before it
@@ -690,12 +692,14 @@ test('IR workspace', { skip: harness.skip }, async t => {
 
     // Start it with the defaults minus one green, plus one red ticked by hand.
     // An id that is not on the previous shift is ignored.
-    const stranger = all.patients.find(x => x.name === 'Okonkwo, Adaeze').id;
+    const stranger = (await h.db.one(`select patient_id from ir_inputs where month = '2026-12' and patient_id not in (select id from ir_patients where shift_id is not null) order by id desc limit 1`)).patient_id;
+    assert.equal((await h.api('GET /api/ir/patients/' + stranger)).body.patient.name.display, 'Okonkwo, Adaeze');
     const quiet = h.mark(), redactions = h.calls.redact.length;
     const next = await h.api('POST /api/ir/shifts', { shift_date: '2026-12-27', carry_patient_ids: [B, C, D, stranger] });
     assert.deepEqual([h.since(quiet).length, h.calls.redact.length], [0, redactions]);      // starting a shift calls no model
     assert.equal(next.status, 200);
     assert.deepEqual([next.body.shift.shift_date, next.body.carried, next.body.shift.carried_from_shift_id], ['2026-12-27', 3, cur.previous.id]);
+    assert.equal(next.body.shift.name, '2026-12-27 Day');                                   // Day unless told otherwise
     assert.deepEqual(await ids(), ['Brandt, Ilse', 'Castell, Ruy', 'Dvorak, Mila']);
     // Unticked ones stay on the old shift; the stranger stays where it was
     const where = Object.fromEntries((await h.db.many(
@@ -730,7 +734,10 @@ test('IR workspace', { skip: harness.skip }, async t => {
     assert.deepEqual([cur.existing.shift_date, cur.carry], ['2026-12-27', true]);
     const left = (await h.api('GET /api/ir/shifts/' + cur.previous.id + '/candidates')).body;
     assert.deepEqual(left.groups.map(g => g.status), ['ready', 'deferred', 'signed_off']);
-    const reopened = await h.api('POST /api/ir/shifts', { shift_date: '2026-12-27', carry_patient_ids: [O, E] });
+    assert.equal((await h.api('POST /api/ir/shifts', { shift_date: '2026-12-27', shift_type: 'Swing' })).status, 400);
+    const reopened = await h.api('POST /api/ir/shifts', { shift_date: '2026-12-27', shift_type: 'Night', carry_patient_ids: [O, E] });
+    assert.deepEqual([reopened.body.shift.shift_type, reopened.body.shift.name], ['Night', '2026-12-27 Night']);
+    assert.equal((await h.api('GET /api/ir/patients')).body.shift.name, '2026-12-27 Night');
     assert.deepEqual([reopened.body.carried, reopened.body.shift.id], [2, next.body.shift.id]);
     assert.deepEqual(await ids(), ['Brandt, Ilse', 'Castell, Ruy', 'Delacroix, Jean', 'Dvorak, Mila', 'Eze, Chidi']);
     assert.equal((await h.db.one(`select count(*)::int as n from ir_shifts`)).n, 2);
@@ -751,7 +758,7 @@ test('IR workspace', { skip: harness.skip }, async t => {
     const empty = await h.api('POST /api/ir/shifts', { shift_date: '2027-01-04', carry_patient_ids: [] });
     assert.deepEqual([empty.body.carried, empty.body.patients.length, empty.body.shift.carried_from_shift_id], [0, 0, null]);
     assert.deepEqual(await ids(), []);
-    assert.equal((await h.api('GET /api/ir/patients?all=1')).body.patients.length, 10);    // nothing was deleted
+    assert.equal((await h.api('GET /api/ir/workbook')).body.patients.length, 10);           // nothing was deleted
     await h.api('POST /api/ir/shifts', { shift_date: '2026-12-30' });                       // back to the shift with B and D
 
     // De-identify a carried patient: off the shift, and nothing on their rows
@@ -780,10 +787,8 @@ test('IR workspace', { skip: harness.skip }, async t => {
     }
     assert.ok(mine.length > 200);
     assert.deepEqual([...leaks(mine), ...fullDates(mine)], []);
-    // Only under "All patients" now; the shift goes on without them
+    // Off every list now (the Workbook still has them); the shift goes on without them
     assert.deepEqual(await ids(), ['Dvorak, Mila']);
-    const everyRow = (await h.api('GET /api/ir/patients?all=1')).body.patients;
-    assert.deepEqual(everyRow.filter(x => x.id === B).map(x => [x.deidentified, x.on_shift]), [[true, false]]);
     assert.equal((await h.api('GET /api/ir/patients/' + B)).body.patient.carried_from, '');
     const book = (await h.api('GET /api/ir/workbook')).body.patients.find(x => x.id === B);
     assert.deepEqual([book.shift_date, book.shift_month], ['', '2026-12']);

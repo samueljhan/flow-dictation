@@ -85,21 +85,25 @@ The DDL in force is in `supabase.sql` and mirrored in `ensureIrSchema()` in
 
 ## Added after the spec
 
-- **Shifts.** `ir_shifts` is one working day's list; `ir_patients.shift_id`
-  says which shift a patient is on. The rail, the List, the chat's dropdown
-  and the chat's workup list follow the current shift (the one started or
-  re-opened most recently); "All patients" lifts the filter. Starting a shift
-  offers the patients of the latest earlier shift to carry over, whatever the
-  gap (ready, pending and indeterminate ticked; deferred and signed off
-  unticked). Nothing is deleted. Filing a paste puts the patient on the
-  running shift.
+- **Shifts.** `ir_shifts` is one working day's list (a date plus Day or
+  Night, shown as "2026-12-26 Day"); `ir_patients.shift_id` says which shift
+  a patient is on. The rail, the List, the chat's dropdown and the chat's
+  workup list show the current shift's patients only (the shift started or
+  re-opened most recently); before the first shift they show everyone. There
+  is no "All patients" view: patients on other shifts stay in the Workbook
+  and the Case log, and filing a paste that matches one by MRN moves them
+  onto the current shift. The Shift card and its Start New Shift dialog reuse
+  the DR Draft page's markup and classes. Starting a shift offers the
+  patients of the latest earlier shift to carry over, whatever the gap
+  (ready, pending and indeterminate ticked; deferred and signed off
+  unticked). Nothing is deleted.
 - **Shift dates are plaintext.** They are operational, not patient data.
   `ir_shifts.shift_date` and `started_at` are the one place a full date is
   stored in the clear, and a patient row points at one through `shift_id`.
   The patient tables themselves still hold no full date. De-identifying a
   patient nulls `shift_id` and each carry-over event's `from_shift_id`,
   keeping `shift_month` / `from_shift_month`, so the patient comes off the
-  shift and shows only under "All patients".
+  shift and is found only in the Workbook.
 - **`indeterminate` status** (white), between pending and deferred, and the
   default for a newly filed patient: not sure yet what IR is doing.
 

@@ -5268,8 +5268,10 @@ const IR_WORKSPACE_DDL = [
   shift_date date not null unique,
   started_at timestamptz not null default now(),          
   carried_from_shift_id bigint references ir_shifts(id) on delete set null,
-  note text not null default ''
+  note text not null default '',
+  shift_type text not null default 'Day' check (shift_type in ('Day', 'Night'))   
 )`,
+  `alter table ir_shifts add column if not exists shift_type text not null default 'Day' check (shift_type in ('Day', 'Night'))`,
   `create table if not exists ir_patients (
   id uuid primary key default gen_random_uuid(),
   record_no text unique not null,                

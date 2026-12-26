@@ -229,8 +229,9 @@ module.exports = function mountIrWorkspace(app, deps) {
   // ============ Shifts ============
   // A shift is one working day's list. The current shift is the one started
   // (or re-opened) most recently. Its date is operational, so it is plaintext.
-  const SHIFT_COLS = `id, to_char(shift_date, 'YYYY-MM-DD') as shift_date, carried_from_shift_id, note`;
-  const shiftOut = s => (s ? { id: Number(s.id), shift_date: s.shift_date, carried_from_shift_id: s.carried_from_shift_id === null ? null : Number(s.carried_from_shift_id), note: s.note } : null);
+  const SHIFT_COLS = `id, to_char(shift_date, 'YYYY-MM-DD') as shift_date, shift_type, carried_from_shift_id, note`;
+  // `name` reads like a DR shift: '2026-12-26 Day'
+  const shiftOut = s => (s ? { id: Number(s.id), shift_date: s.shift_date, shift_type: s.shift_type, name: s.shift_date + ' ' + s.shift_type, carried_from_shift_id: s.carried_from_shift_id === null ? null : Number(s.carried_from_shift_id), note: s.note } : null);
   const currentShift = () => db.one(`select ${SHIFT_COLS} from ir_shifts order by started_at desc, id desc limit 1`);
   const sameShift = (a, b) => a !== null && b !== null && String(a) === String(b);
   const SHIFT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -250,8 +251,10 @@ module.exports = function mountIrWorkspace(app, deps) {
   }
 
   // Rail, List and the chat's dropdown: one light row per patient. With a
-  // shift running these are that shift's patients; `all` lifts the filter.
-  async function patientRows({ all = false } = {}) {
+  // shift running these are that shift's patients and no others; before the
+  // first shift, everyone. Patients on other shifts stay in the Workbook and
+  // the Case log, and filing a paste for one moves them onto the current shift.
+  async function patientRows() {
     const shift = await currentShift();
     const [every, procedures, { ref }, blurbs, reads] = await Promise.all([
       db.many(`select * from ir_patients order by length(record_no), record_no`),
@@ -261,8 +264,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     ]);
     const blurbOf = Object.fromEntries(blurbs.map(b => [b.patient_id, b]));
     const readSet = new Set(reads.map(r => r.patient_id + '|' + r.suggestion_hash));
-    const onShift = row => !shift || sameShift(row.shift_id, shift.id);
-    const rows = all ? every : every.filter(onShift);
+    const rows = every.filter(row => !shift || sameShift(row.shift_id, shift.id));
     return rows.map(row => {
       const o = opened(row);
       const proc = procOf(procedures, row.procedure_key);
@@ -270,8 +272,8 @@ module.exports = function mountIrWorkspace(app, deps) {
       const open = (row.overview || []).filter(x => !readSet.has(row.id + '|' + x.hash));
       return {
         id: row.id, record_no: row.record_no, deidentified: row.scrubbed,
-        name: displayName(o), mrn: (o.ident && o.ident.mrn) || '',
-        status: row.status, outpatient: row.outpatient, complete: row.complete, on_shift: onShift(row),
+        name: displayName(o), last: (o.ident && nameParts(o.ident).last) || '', mrn: (o.ident && o.ident.mrn) || '',
+        status: row.status, outpatient: row.outpatient, complete: row.complete,
         procedure: proc.short_name, loc: S.restore(o.facts.loc, o.map) || '',
         flags: open.filter(x => x.kind === 'red_flag').length, needed: open.filter(x => x.kind === 'need').length,
         blurb: b ? S.restore(b.text_redacted, S.openMap(b)) : ruleBlurb(o, proc, ref),
@@ -288,8 +290,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     });
   }));
   router.get('/patients', route('patient list', async (req, res) => {
-    // ?all=1 is the "All patients" toggle: every patient, each marked on_shift
-    res.json({ patients: await patientRows({ all: req.query.all === '1' }), shift: shiftOut(await currentShift()) });
+    res.json({ patients: await patientRows(), shift: shiftOut(await currentShift()) });
   }));
   router.get('/patients/:id', route('patient load', async (req, res) => {
     res.json({ patient: await patientDetail(req.params.id, { touch: req.query.open === '1' }) });
@@ -329,16 +330,18 @@ module.exports = function mountIrWorkspace(app, deps) {
   router.post('/shifts', route('shift start', async (req, res) => {
     const b = req.body || {};
     const date = shiftDate(b.shift_date);
+    const type = b.shift_type === 'Night' ? 'Night' : b.shift_type === 'Day' || b.shift_type === undefined ? 'Day' : null;
+    if (!type) throw bad('The shift is Day or Night.');
     const ids = [...new Set((Array.isArray(b.carry_patient_ids) ? b.carry_patient_ids : []).map(String))];
     if (ids.some(id => !UUID_RE.test(id))) throw bad('Unknown patient in the carry-over list.');
     const { previous, carry } = await carrySource(date);
     if (ids.length && !carry) throw bad('There is no earlier shift to carry patients over from.');
     const out = await db.tx(async client => {
       const shift = (await client.query(
-        `insert into ir_shifts (shift_date, carried_from_shift_id, note, started_at) values ($1::date, $2, $3, clock_timestamp())
-         on conflict (shift_date) do update set started_at = clock_timestamp(),
+        `insert into ir_shifts (shift_date, carried_from_shift_id, note, shift_type, started_at) values ($1::date, $2, $3, $4, clock_timestamp())
+         on conflict (shift_date) do update set started_at = clock_timestamp(), shift_type = excluded.shift_type,
            carried_from_shift_id = coalesce(excluded.carried_from_shift_id, ir_shifts.carried_from_shift_id)
-         returning ${SHIFT_COLS}`, [date, ids.length ? previous.id : null, clean(b.note, 500)])).rows[0];
+         returning ${SHIFT_COLS}`, [date, ids.length ? previous.id : null, clean(b.note, 500), type])).rows[0];
       let moved = [];
       if (ids.length) {
         // Only patients still on the previous shift move; an id from anywhere else is ignored
@@ -1150,7 +1153,7 @@ module.exports = function mountIrWorkspace(app, deps) {
                 shift_id = null
           where id = $1`, [o.row.id]);
       // A shift date is a full date, so the patient comes off the shift (they
-      // show only under All patients) and carry-over history keeps a month.
+      // stay in the Workbook and the Case log only) and carry-over history keeps a month.
       await client.query(
         `update ir_plan_events e set from_shift_month = (select to_char(s.shift_date, 'YYYY-MM') from ir_shifts s where s.id = e.from_shift_id),
                 from_shift_id = null

@@ -586,7 +586,7 @@
         .section-row input { flex: 1 1 auto; min-width: 0; }
         .panel .opt { font-weight: 400; color: #808080; font-size: 11px; }
         .shift-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-        #currentShiftName { font-size: 14px; font-weight: 600; color: #e0e0e0; }
+        .shift-name { font-size: 14px; font-weight: 600; color: #e0e0e0; }
         .combobox { position: relative; display: flex; flex-direction: column; }
         .combobox input { width: 100%; }
         .dropdown {
@@ -1156,7 +1156,7 @@
                     <div class="panel">
                         <div class="panel-title">Shift</div>
                         <div class="shift-row">
-                            <div id="currentShiftName">Loading…</div>
+                            <div class="shift-name" id="currentShiftName">Loading…</div>
                             <button class="ghost" id="newShiftBtn">Start New Shift</button>
                         </div>
                         <!-- The section is a property of the shift: set once here (or in
@@ -1512,6 +1512,24 @@
                 </div>
             </div>
         </section>
+    </div>
+
+    <!-- IR: Start New Shift. Same dialog as the DR one below, with the IR
+         additions: the date, Day/Night, and who carries over. -->
+    <div class="modal-overlay" id="irShiftModal">
+        <div class="modal irw">
+            <h3>Start New Shift</h3>
+            <p>Pick the date and the shift, then choose who carries over.</p>
+            <label class="modal-label" for="irShiftDate">Date</label>
+            <input type="date" id="irShiftDate">
+            <label class="modal-label" for="irShiftType">Shift</label>
+            <select id="irShiftType"><option value="Day">Day</option><option value="Night">Night</option></select>
+            <div class="carry" id="irShiftCarry"></div>
+            <div class="modal-buttons">
+                <button class="ghost" id="irShiftCancel">Cancel</button>
+                <button class="primary" id="irShiftCreate">Start shift</button>
+            </div>
+        </div>
     </div>
 
     <!-- New shift name confirmation -->

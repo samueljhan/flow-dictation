@@ -39,13 +39,17 @@
 
 /* ---- Patients ---- */
 .irw-patients { flex: 1; min-height: 0; min-width: 0; display: flex; }
-.irw .rail { width: 250px; flex-shrink: 0; border-right: 1px solid var(--line); background: #1c1c1c; overflow-y: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 10px; }
+.irw .rail { width: 264px; flex-shrink: 0; border-right: 1px solid var(--line); background: #1c1c1c; overflow-y: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 10px; }
 .irw .rail-list { display: flex; flex-direction: column; gap: 8px; }
-.irw .rail-empty { font-size: 12.5px; color: var(--dim); line-height: 1.5; padding: 4px 2px; }
-.irw .pt { display: flex; flex-direction: column; gap: 3px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; cursor: pointer; border-left: 4px solid #555555; color: inherit; font: inherit; }
+.irw .rail-top { display: flex; gap: 8px; }
+.irw .rail-top .ghost { flex: 1 1 0; padding: 9px 6px; white-space: nowrap; }
+.irw .pt { position: relative; display: flex; flex-direction: column; gap: 3px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; cursor: pointer; border-left: 4px solid #555555; color: inherit; font: inherit; }
 .irw .pt:hover { border-color: #4a4a4a; }
 .irw .pt.sel { background: #2b2b2b; border-color: #6a6a6a; }
-.irw .pt .nm { font-weight: 600; font-size: 13.5px; }
+.irw .pt:focus-visible { outline: 2px solid #8a8a8a; outline-offset: 1px; }
+.irw .pt .nm { font-weight: 600; font-size: 13.5px; padding-right: 24px; overflow-wrap: anywhere; }
+/* The "…" on a card: DR's .di-menu-btn, pinned to the card's top right */
+.irw .pt .di-menu-btn { position: absolute; top: 6px; right: 6px; padding: 3px 6px; }
 .irw .pt .pr { font-size: 12px; color: var(--muted); }
 .irw .pt .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 2px; }
 .irw .s-ready { border-left-color: var(--ok) !important; }
@@ -58,8 +62,10 @@
 .irw .work { flex: 1; min-width: 0; overflow-y: auto; padding: 18px 22px 28px; }
 .irw .cols { max-width: 1400px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 22px; align-items: start; }
 .irw .col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.irw #irPaste { width: 100%; box-sizing: border-box; min-height: 120px; resize: vertical; font-size: 13px; line-height: 1.5; background: #1c1c1c; }
-.irw .filed { border-top: 1px solid #2c2c2c; padding-top: 10px; font-size: 12.5px; color: #c8c8c8; }
+.irw .flashline:empty { display: none; }
+.irw .empty-line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13.5px; color: #c8c8c8; padding: 6px 2px; }
+.irw .mrn-note { margin-bottom: 10px; }
+.irw .filed { font-size: 12.5px; color: #c8c8c8; }
 .irw .filed b { color: #ffffff; font-weight: 600; }
 .irw .filed ul { margin: 6px 0 0; padding-left: 18px; color: #b8b8b8; }
 .irw .filed details { margin-top: 8px; }
@@ -141,6 +147,8 @@
   .irw .rail { width: auto; overflow: visible; align-items: flex-start; border-right: none; border-bottom: 1px solid var(--line); padding: 10px 12px; }
   .irw .rail-list { flex-direction: row; overflow-x: auto; align-self: stretch; }
   .irw .pt { min-width: 190px; }
+  .irw .rail-top { align-self: stretch; }
+  .irw .pt .di-menu-btn { padding: 5px 9px; }
   .irw .work { padding: 14px 14px 24px; }
   .irw .seg { grid-template-columns: repeat(3, 1fr); }
 }
@@ -201,3 +209,9 @@
 .irw .carry-earlier { border-top: 1px solid var(--line2); padding-top: 8px; }
 .irw .carry-earlier summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); }
 .irw .carry-earlier[open] summary { margin-bottom: 6px; }
+
+/* ---- Add patient / File / Remove patient ----
+   DR's .modal; only the paste box and the error line are styled here. */
+.modal.irw.ptm { max-width: 520px; }
+.modal.irw.ptm textarea { background: #333; width: 100%; box-sizing: border-box; min-height: 150px; max-height: 45vh; resize: vertical; font-size: 13px; line-height: 1.5; }
+.modal.irw.ptm p.err { color: var(--bad); }

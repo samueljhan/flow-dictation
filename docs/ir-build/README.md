@@ -66,12 +66,13 @@ The DDL in force is in `supabase.sql` and mirrored in `ensureIrSchema()` in
    whose original is in the encrypted map. It reads normally on screen and
    nothing is readable at rest, but it is not partial token form.
 
-6. **Manual rebuild.** The prompt has the Overview and outputs follow the
-   data. Here nothing calls a model until the resident presses Build or
-   Rebuild. A filing or plan change marks the Overview and the built outputs
-   stale and shows an "Out of date" badge. The List line falls back to the
-   rule-based summary, so it is always current. Edited outputs are left alone
-   until "Discard edits and rebuild".
+6. **Manual generation.** The prompt has the Overview and outputs follow the
+   data. Here nothing calls a model until the resident presses Generate or
+   Regenerate. A filing or plan change marks the Overview and the generated
+   outputs stale and shows an "Out of date" badge. The List line falls back to
+   the rule-based summary, so it is always current. Edited outputs are left
+   alone until "Discard edits and regenerate". The screen says Generate; the
+   routes and columns still say build (`rebuild`, `overview_built`).
 
 7. **Old `/api/ir/generate` kept.** The slot-based generator page is gone from
    the UI, but `/api/ir/generate` and `/api/ir/revise` still exist and stay
@@ -92,7 +93,7 @@ The DDL in force is in `supabase.sql` and mirrored in `ensureIrSchema()` in
   (day into night). The rail, the List, the chat's dropdown and the chat's
   workup list show the current shift's patients only; before the first shift
   they show everyone. There is no "All patients" view: patients on other
-  shifts stay in the Workbook and the Case log, and filing a paste that
+  shifts stay in the Workbook and the Case log, and an Add or a paste that
   matches one by MRN moves them onto the current shift.
 - **Start New Shift.** The only shift control: one button (DR's `.ghost`
   class and wording) at the top of the rail and in the List header. It opens
@@ -124,7 +125,56 @@ The DDL in force is in `supabase.sql` and mirrored in `ensureIrSchema()` in
   shift and is found only in the Workbook. A carried-over patient's Overview
   is told so as a day offset, never a date.
 - **`indeterminate` status** (white), between pending and deferred, and the
-  default for a newly filed patient: not sure yet what IR is doing.
+  default for a newly added patient: not sure yet what IR is doing.
+
+## Adding patients and filing (after the spec)
+
+The Patients page has no paste box. Patients and pastes come in through one
+dialog (DR's modal), opened from two places.
+
+- **+ Add patient** (top of the rail, beside Start New Shift): Name, MRN and
+  a paste, each optional. `POST /api/ir/patients`.
+  - A typed MRN, or failing that an MRN found in the paste, that is already
+    on file opens that patient, puts them on the current list and files the
+    paste to them ("Added to <name>"). Nothing is duplicated. A name alone
+    never matches: only an MRN does.
+  - Otherwise a new patient starts on the current list as Indeterminate. With
+    all three blank it is an empty patient shown by record number. With no
+    paste there is no model call.
+  - What was typed wins over what the model reads from the paste. For a
+    patient already on file, the name and MRN on file win over both, and a
+    typed value only fills a blank.
+  - A paste that carries a different MRN is filed anyway. The other MRN is
+    kept in the encrypted identifier blob (`mrn_notes`) and shown as a note
+    on the Status card until dismissed.
+- **"…" on a rail card** (DR's row menu), which never selects the card:
+  - **File**: just the paste. It goes to that card's patient
+    (`POST /api/ir/file` with `patient_id`), whichever patient is open. If
+    the paste carries the MRN of a different patient on file, and not this
+    one's, nothing is filed and no model is called; the dialog asks "This
+    looks like <other name>. File it there instead?" and files to whichever
+    the resident picks.
+  - **Remove patient**: after a confirm, clears `shift_id` and records a plan
+    event (`via = 'removed'`). Nothing is deleted. The patient stays in the
+    Workbook and the Case log, is offered under "Earlier patients" by Start
+    New Shift, and returns when an Add or a paste matches their MRN. Before
+    the first shift the list is "everyone", so the first removal starts that
+    list: every other patient that is not de-identified moves onto it.
+    De-identify is unchanged and stays in the Workbook.
+- **Known identifiers.** The typed name and MRN go only into the encrypted
+  identifier blob and the `mrn_hash` / `name_hash` columns. They, and the
+  name and MRN on file for the patient (and for any patient whose MRN appears
+  in the paste), are handed to the redaction step as known identifiers
+  (`scrub.knownRedact`). They are tokenized first, before the pattern pass
+  and before the redaction model pass, so they reach no model and no log
+  whether or not either pass would have found them. A name is matched whole
+  and word by word in any letter case, so a patient called Will or May has
+  the ordinary words "will" and "may" tokenized in their own pastes too. The
+  screen is unaffected (tokens are restored); the model reads a token there.
+- **Empty list.** One line, "No patients yet. Add one to start.", with the
+  button.
+- **No schema change.** `ir_plan_events.via` is free text and gained the
+  values `added` and `removed`.
 
 ## Smaller differences
 

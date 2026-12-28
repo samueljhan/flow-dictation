@@ -167,13 +167,13 @@ test('IR workspace', { skip: harness.skip }, async t => {
     const other = await h.api('POST /api/ir/file', { text: 'Patient: Delacroix, Jean MRN: 70551234\nIR consult. 61 yo.', today: TODAY });
     assert.equal(other.body.is_new, true);
     assert.equal(other.body.patient.record_no, 'IR-0002');
-    const labs = await h.api('POST /api/ir/file', { text: 'MRN: 48213377\nINR 1.4 on 12/24/2026, platelets 210', patient_id: other.body.patient_id, today: TODAY });
+    const labs = await h.api('POST /api/ir/file', { text: 'MRN: 48213377\nINR 1.4 on 12/24/2026, platelets 210', today: TODAY });
     assert.equal(labs.body.patient_id, pid);
     assert.equal(labs.body.is_new, false);
     assert.equal(labs.body.patient.facts.labs.inr, '1.4');
     assert.equal(labs.body.patient.facts.labs.plt, '210');
     assert.equal(labs.body.patient.sources.length, 2);
-    // No identifier in the paste → the open patient
+    // File from a card: the paste goes to that card's patient
     const typed = await h.api('POST /api/ir/file', { text: 'platelets 198', patient_id: pid, today: TODAY });
     assert.equal(typed.body.patient_id, pid);
     assert.equal(typed.body.patient.facts.labs.plt, '198');

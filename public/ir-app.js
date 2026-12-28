@@ -214,7 +214,7 @@
             await renderTab();
         },
         async load(current) {
-            if (!IR.sel) return window.FDMini.empty('File a paste on the Patients tab to start a patient. Each patient has their own conversation here.');
+            if (!IR.sel) return window.FDMini.empty('Add a patient on the Patients tab to start. Each patient has their own conversation here.');
             const id = IR.sel;
             const d = await call('/chat?patient_id=' + encodeURIComponent(id));
             if (!current() || id !== IR.sel) return;
@@ -244,8 +244,10 @@
 })();
 
 // ==================== Patients tab ====================
-// Rail of patients, a working column (paste → File it, status and plan,
-// Overview) and an output column (the six notes). The layout, wording and
+// Rail of patients (with "+ Add patient" and a "…" menu on each card), a
+// working column (status and plan, Overview) and an output column (the six
+// notes). Patients and pastes come in through one dialog: Add patient from
+// the rail, File from a card's menu. The layout, wording and
 // interactions follow ir-workflow-demo.html.
 (() => {
     'use strict';
@@ -268,26 +270,22 @@
     const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 
     function skeleton() {
-        if ($('irPaste')) return;
+        if ($('irRail')) return;
         host.innerHTML = `
-<aside class="rail" aria-label="Patients"><button class="ghost" id="irNewShiftBtn" data-act="shift-new">Start New Shift</button><div class="rail-list" id="irRail"></div></aside>
+<aside class="rail" aria-label="Patients"><div class="rail-top"><button class="ghost" id="irNewShiftBtn" data-act="shift-new">Start New Shift</button><button class="ghost" id="irAddBtn" data-act="add-patient">+ Add patient</button></div><div class="rail-list" id="irRail"></div></aside>
 <div class="work"><div class="cols">
   <div class="col">
-    <div class="card stack">
-      <div class="head">Paste <span class="sub">notes, labs, imaging, list rows, or your plan in a sentence</span></div>
-      <textarea id="irPaste" spellcheck="false" autocomplete="off" aria-label="Paste chart text or type the plan" placeholder="Paste anything here. A new MRN starts a new patient, a known MRN goes to that patient, and text with no MRN goes to the patient you have open."></textarea>
-      <div class="actions"><button class="primary" id="irFileBtn" data-act="file">File it</button><span class="sp"></span><span class="flash" id="irFlash0" role="status"></span></div>
-      <div class="filed" id="irFiled" hidden></div>
-    </div>
     <div id="irPlanCard"></div>
+    <span class="flash flashline" id="irFlash0" role="status"></span>
+    <div class="card filed" id="irFiled" hidden></div>
     <div class="card" id="irOverview" hidden></div>
   </div>
   <div class="col" id="irOutCol" hidden>
     <div class="card"><div class="head">Outputs <span class="sub">click to view, double-click to copy</span></div><div class="otabs" id="irOtabs" role="tablist"></div></div>
     <div class="card stack">
-      <div class="stale" id="irStale" hidden><span>You edited this text. Newly filed data is not applied to it.</span><button class="ghost" data-act="regen">Discard edits and rebuild</button></div>
+      <div class="stale" id="irStale" hidden><span>You edited this text. Newly filed data is not applied to it.</span><button class="ghost" data-act="regen">Discard edits and regenerate</button></div>
       <textarea id="irOutText" spellcheck="false" autocomplete="off" aria-label="Generated text"></textarea>
-      <div class="actions"><button class="ghost" id="irBuildBtn" data-act="build">Rebuild</button><span class="badge-stale" id="irOutBadge" hidden>Out of date</span><span class="flash" id="irFlash" role="status"></span><span class="sp"></span><span class="dim" id="irOutMeta" style="font-size:11.5px"></span></div>
+      <div class="actions"><button class="ghost" id="irBuildBtn" data-act="build">Regenerate</button><span class="badge-stale" id="irOutBadge" hidden>Out of date</span><span class="flash" id="irFlash" role="status"></span><span class="sp"></span><span class="dim" id="irOutMeta" style="font-size:11.5px"></span></div>
       <div id="irConfirmBox" hidden></div>
     </div>
   </div>
@@ -298,23 +296,162 @@
     function renderRail() {
         const rail = $('irRail');
         if (!rail) return;
-        rail.innerHTML = IR.patients.length ? IR.patients.map(p =>
-            `<button class="pt s-${sClass(p.status)}${p.id === IR.sel ? ' sel' : ''}" data-pt="${esc(p.id)}"><span class="nm">${esc(p.name)}</span><span class="pr">${esc(p.procedure)}${p.loc ? ' · ' + esc(p.loc) : ''}</span><span class="row"><span class="pill ${sClass(p.status)}">${STATUS[p.status]}</span>${p.complete ? '<span class="pill done">✓ Done</span>' : ''}${p.deidentified ? '<span class="pill deid">De-identified</span>' : ''}${p.flags ? `<span class="count red">${plural(p.flags, 'flag')}</span>` : ''}${p.needed ? `<span class="count">${p.needed} needed</span>` : ''}</span></button>`).join('')
-            : '<div class="rail-empty">No patients yet. Paste a consult and press File it.</div>';
+        closeCardMenu();
+        // A card is a div, not a button, so its "…" menu can be a real button inside it
+        rail.innerHTML = IR.patients.map(p =>
+            `<div class="pt s-${sClass(p.status)}${p.id === IR.sel ? ' sel' : ''}" data-pt="${esc(p.id)}" role="button" tabindex="0" aria-current="${p.id === IR.sel}"><span class="nm">${esc(p.name)}</span><span class="pr">${esc(p.procedure)}${p.loc ? ' · ' + esc(p.loc) : ''}</span><span class="row"><span class="pill ${sClass(p.status)}">${STATUS[p.status]}</span>${p.complete ? '<span class="pill done">✓ Done</span>' : ''}${p.deidentified ? '<span class="pill deid">De-identified</span>' : ''}${p.flags ? `<span class="count red">${plural(p.flags, 'flag')}</span>` : ''}${p.needed ? `<span class="count">${p.needed} needed</span>` : ''}</span>` +
+            `<button type="button" class="di-menu-btn" data-ptmenu="${esc(p.id)}" title="More" aria-label="More for ${esc(p.name)}" aria-haspopup="menu" aria-expanded="false">…</button></div>`).join('');
     }
+
+    // ---- The "…" menu on a rail card: File, Remove patient ----
+    // DR's row menu (.di-menu-btn / .di-menu): drawn at the body level with
+    // fixed coordinates so the rail's scrolling cannot clip it.
+    let cardMenu = null;
+    function closeCardMenu() {
+        if (!cardMenu) return;
+        cardMenu.el.remove();
+        cardMenu.btn.classList.remove('open');
+        cardMenu.btn.setAttribute('aria-expanded', 'false');
+        cardMenu = null;
+    }
+    function toggleCardMenu(btn) {
+        const was = cardMenu && cardMenu.btn === btn;
+        closeCardMenu();
+        const row = IR.patients.find(p => p.id === btn.dataset.ptmenu);
+        if (was || !row) return;
+        const el = document.createElement('div');
+        el.className = 'di-menu';
+        el.setAttribute('role', 'menu');
+        const item = (label, fn) => {
+            const b = document.createElement('button');
+            b.type = 'button'; b.textContent = label; b.setAttribute('role', 'menuitem');
+            b.addEventListener('click', ev => { ev.stopPropagation(); closeCardMenu(); fn(); });
+            el.appendChild(b);
+        };
+        if (!row.deidentified) item('File', () => openDialog('file', row));     // a de-identified patient takes no new data
+        item('Remove patient', () => openDialog('remove', row));
+        el.addEventListener('click', ev => ev.stopPropagation());
+        document.body.appendChild(el);
+        const r = btn.getBoundingClientRect();
+        el.style.top = ((r.bottom + el.offsetHeight > window.innerHeight) ? r.top - el.offsetHeight - 4 : r.bottom + 4) + 'px';
+        el.style.left = Math.max(8, Math.min(r.right - el.offsetWidth, window.innerWidth - el.offsetWidth - 8)) + 'px';
+        btn.classList.add('open');
+        btn.setAttribute('aria-expanded', 'true');
+        cardMenu = { el, btn };
+    }
+    document.addEventListener('click', closeCardMenu);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeCardMenu(); });
+    window.addEventListener('resize', closeCardMenu);
+    document.addEventListener('scroll', closeCardMenu, true);
+    document.addEventListener('fd:page', closeCardMenu);
+
+    // ---- One dialog (DR's modal) for Add patient, File and Remove patient ----
+    //   add    — Name, MRN and a paste, each optional
+    //   file   — just the paste; it goes to the card's patient, open or not
+    //   ask    — the paste carries another patient's MRN: file it there, or here?
+    //   remove — confirm taking the patient off the current list
+    const pm = Object.fromEntries(['Modal', 'Title', 'Lead', 'NameLabel', 'Name', 'MrnLabel', 'Mrn', 'TextLabel', 'Text', 'Error', 'Cancel', 'Alt', 'Go'].map(k => [k.toLowerCase(), $('irPt' + k)]));
+    const dlg = { mode: null, row: null, conflict: null, busy: false };
+    const REMOVE_LEAD = name => 'Take ' + name + ' off the current list? Nothing is deleted. They stay in the Workbook and the Case log, are offered under Earlier patients in Start New Shift, and come back if a paste matches their MRN.';
+    function renderDialog() {
+        const m = dlg.mode, c = dlg.conflict, name = dlg.row ? dlg.row.name : '';
+        pm.title.textContent = m === 'add' ? 'Add patient' : m === 'remove' ? 'Remove patient' : 'File';
+        pm.lead.textContent = m === 'file' ? 'Filing to ' + name + '.' : m === 'ask' ? 'This looks like ' + c.other.name + '. File it there instead?' : m === 'remove' ? REMOVE_LEAD(name) : '';
+        pm.lead.hidden = m === 'add';
+        for (const k of ['namelabel', 'name', 'mrnlabel', 'mrn']) pm[k].hidden = m !== 'add';
+        pm.textlabel.hidden = m !== 'add';
+        pm.text.hidden = m !== 'add' && m !== 'file';
+        pm.alt.hidden = m !== 'ask';
+        pm.alt.textContent = m === 'ask' ? 'File to ' + c.target.name : '';
+        pm.go.textContent = dlg.busy ? (m === 'add' ? 'Adding…' : m === 'remove' ? 'Removing…' : 'Filing…')
+            : m === 'add' ? 'Add patient' : m === 'file' ? 'File it' : m === 'ask' ? 'File to ' + c.other.name : 'Remove patient';
+        pm.go.disabled = pm.alt.disabled = dlg.busy;
+    }
+    function dialogError(msg) { pm.error.textContent = msg || ''; pm.error.hidden = !msg; }
+    function openDialog(mode, row) {
+        Object.assign(dlg, { mode, row: row || null, conflict: null, busy: false });
+        pm.name.value = pm.mrn.value = pm.text.value = '';
+        dialogError('');
+        renderDialog();
+        pm.modal.classList.add('active');
+        (mode === 'add' ? pm.name : mode === 'file' ? pm.text : pm.go).focus();
+    }
+    const closeDialog = () => { pm.modal.classList.remove('active'); dlg.mode = null; };
+    // What a filing or an Add did, on screen. `open` moves to that patient;
+    // File from a card that is not open leaves the open patient where it is.
+    async function afterFiled(d, open) {
+        try { IR.boot.procedures = (await call('/procedures')).procedures; } catch (e) { /* the list keeps what it has */ }
+        if (open || d.patient_id === IR.sel) {
+            if (d.patient_id !== IR.sel) { ui.menu = null; ui.showHid = false; }
+            ui.filed = d.filed || null;
+            IR.sel = d.patient_id; IR.patient = d.patient;
+            try { await IR.loadPatients(); } catch (e) { /* the rail keeps what it has */ }
+            renderAll();
+            document.dispatchEvent(new CustomEvent('fd:ir-patient'));
+        } else await refreshRows();
+    }
+    async function submitDialog(choice) {
+        const m = dlg.mode;
+        if (!m || dlg.busy) return;
+        const text = pm.text.value;
+        if (m === 'file' && !text.trim()) return dialogError('Nothing to file.');
+        dlg.busy = true; dialogError(''); renderDialog();
+        try {
+            await flushSave();
+            if (m === 'add') {
+                const d = await call('/patients', 'POST', { name: pm.name.value, mrn: pm.mrn.value, text, today: today() });
+                closeDialog();
+                await afterFiled(d, true);
+                showToast(d.added_to ? 'Added to ' + d.added_to : 'Patient added');
+            } else if (m === 'remove') {
+                const id = dlg.row.id, name = dlg.row.name;
+                await call('/patients/' + id + '/remove', 'POST', { today: today() });
+                closeDialog();
+                if (IR.sel === id) { IR.sel = null; IR.patient = null; ui.filed = null; ui.menu = null; }
+                await IR.loadPatients();
+                await IR.ensureOpen();
+                renderAll();
+                document.dispatchEvent(new CustomEvent('fd:ir-patient'));
+                showToast(name + ' removed from the list');
+            } else {
+                const there = m === 'ask' && choice !== 'here';
+                const d = await call('/file', 'POST', { text, patient_id: there ? dlg.conflict.other.id : dlg.row.id, force: m === 'ask' && !there, today: today() });
+                if (d.conflict) { dlg.mode = 'ask'; dlg.conflict = d.conflict; }
+                else {
+                    closeDialog();
+                    await afterFiled(d, false);
+                    showToast(d.filed.case_message ? 'Filed to ' + d.filed.who + '. ' + d.filed.case_message : 'Filed to ' + d.filed.who);
+                }
+            }
+        } catch (e) { dialogError(e.message); }
+        dlg.busy = false;
+        if (dlg.mode) { renderDialog(); if (dlg.mode === 'ask') pm.go.focus(); }
+    }
+    pm.cancel.addEventListener('click', () => { if (!dlg.busy) closeDialog(); });
+    pm.go.addEventListener('click', () => submitDialog('there'));
+    pm.alt.addEventListener('click', () => submitDialog('here'));
+    pm.modal.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && !dlg.busy) { e.stopPropagation(); return closeDialog(); }
+        // Enter adds from the two one-line fields; in the paste box it takes Cmd or Ctrl
+        if (e.key === 'Enter' && (e.target === pm.name || e.target === pm.mrn || (e.target === pm.text && (e.metaKey || e.ctrlKey)))) { e.preventDefault(); submitDialog('there'); }
+    });
+    IR.addPatient = () => openDialog('add');
 
     // ---- Start new shift ----
     // In IR the list matters, not the shift, so nothing about a shift shows at
     // rest: one button, and a dialog with one choice.
-    host.addEventListener('click', e => { if (e.target.closest('[data-act="shift-new"]')) IR.startNewShift(); });
+    host.addEventListener('click', e => {
+        if (e.target.closest('[data-act="shift-new"]')) IR.startNewShift();
+        else if (e.target.closest('[data-act="add-patient"]')) openDialog('add');
+    });
     document.addEventListener('fd:ir-shift', () => { ui.filed = null; });
 
-    // ---- What File it just did ----
+    // ---- What the last filing to the open patient did ----
     function renderFiled() {
         const f = ui.filed, box = $('irFiled');
         box.hidden = !f;
         if (!f) return;
-        box.innerHTML = `<div>Filed to <b>${esc(f.who)}</b> under <b>${esc(f.slot_label)}</b>. ${plural(f.identifiers, 'identifier')} replaced before the model step.</div><ul>${f.changes.map(c => `<li>${esc(c)}</li>`).join('')}</ul>
+        box.innerHTML = `<div class="head">Filed</div><div>Filed to <b>${esc(f.who)}</b> under <b>${esc(f.slot_label)}</b>. ${plural(f.identifiers, 'identifier')} replaced before the model step.</div><ul>${f.changes.map(c => `<li>${esc(c)}</li>`).join('')}</ul>
 <details><summary>What the model received</summary><div class="mono">${esc(f.received)}</div></details>`;
     }
 
@@ -336,6 +473,7 @@
         box.innerHTML = `
 ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient has been de-identified. The name, MRN and every other identifier were removed, so stored text shows tokens such as [NAME_1] in their place. The record can be read but no longer changed.</div>' : ''}
 <div class="card"><div class="head">Status <span class="sub">${esc(p.name.display)} · MRN ${esc(v(p.mrn))}${f.age ? ' · ' + esc(f.age) + ' ' + esc(f.sex) : ''}</span></div>
+  ${(p.mrn_discrepancy || []).length ? `<div class="banner warn mrn-note">A paste filed to this patient carries a different MRN (${esc(p.mrn_discrepancy.join(', '))}). It was filed here anyway. Check that it belongs to this patient. <button class="irw-link" data-act="dismiss-mrn">Dismiss</button></div>` : ''}
   <div class="seg" role="group" aria-label="Status">${ORDER.map(k => `<button class="${sClass(k)}${p.status === k ? ' on' : ''}" data-status="${k}" aria-pressed="${p.status === k}"${dis}>${STATUS[k]}</button>`).join('')}</div>
   <p class="planline" id="irPlanLine">${esc(planLineText(p))}</p>
   <div class="checks">
@@ -399,8 +537,8 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
         // The bullets are rewritten only when the resident asks. A filing or a
         // plan change marks them out of date; the summary line above them is
         // always current (it falls back to the rule-based line).
-        const head = p.deidentified ? '' : `<button class="ghost sm" data-act="rebuild-overview"${ui.refreshing ? ' disabled' : ''}>${ui.refreshing ? 'Rebuilding…' : o.built ? 'Rebuild' : 'Build'}</button>` +
-            (o.stale && !ui.refreshing ? `<span class="badge-stale">${o.built ? 'Out of date' : 'Not built yet'}</span>` : '');
+        const head = p.deidentified ? '' : `<button class="ghost sm" data-act="rebuild-overview"${ui.refreshing ? ' disabled' : ''}>${ui.refreshing ? (o.built ? 'Regenerating…' : 'Generating…') : o.built ? 'Regenerate' : 'Generate'}</button>` +
+            (o.stale && !ui.refreshing ? `<span class="badge-stale">${o.built ? 'Out of date' : 'Not generated yet'}</span>` : '');
         box.innerHTML = `<div class="head">Overview ${head}</div><p class="oblurb">${esc(o.summary)}</p><ul class="ob">` +
             show.map(b => {
                 const open = ui.menu === b.hash, d = `data-hash="${esc(b.hash)}"`;
@@ -424,20 +562,20 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
         // A build already running for this patient and tab keeps the box
         if (ui.building && ui.buildingFor === p.id + ':' + ui.out) return;
         if (d) return showDraft(d);
-        // Nothing is built until the resident asks for it
+        // Nothing is generated until the resident asks for it
         ta.disabled = false; ta.value = '';
-        ta.placeholder = p.deidentified ? 'This output was never built for this patient.'
-            : 'Not built yet. Press Build to write the ' + outName(ui.out).toLowerCase() + ' from the filed data and the plan.';
+        ta.placeholder = p.deidentified ? 'This output was never generated for this patient.'
+            : 'Not generated yet. Press Generate to write the ' + outName(ui.out).toLowerCase() + ' from the filed data and the plan.';
         $('irStale').hidden = true; $('irOutMeta').textContent = ''; $('irConfirmBox').hidden = true;
         buildControls(null);
     }
-    // The Build / Rebuild button and its "Out of date" badge. An edited output
-    // has its own "Discard edits and rebuild" instead, and is never marked.
+    // The Generate / Regenerate button and its "Out of date" badge. An edited output
+    // has its own "Discard edits and regenerate" instead, and is never marked.
     function buildControls(d, building) {
         const btn = $('irBuildBtn'), badge = $('irOutBadge'), p = P();
         btn.hidden = !p || p.deidentified || !!(d && d.edited);
         btn.disabled = !!building;
-        btn.textContent = building ? 'Building…' : d ? 'Rebuild' : 'Build';
+        btn.textContent = building ? (d ? 'Regenerating…' : 'Generating…') : d ? 'Regenerate' : 'Generate';
         badge.hidden = building || !d || !d.stale || d.edited || p.deidentified;
     }
     function showDraft(d) {
@@ -447,7 +585,7 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
         if (ta.value !== d.text) ta.value = d.text;
         buildControls(d);
         $('irStale').hidden = !d.edited;
-        $('irOutMeta').textContent = d.model_name ? 'Built by ' + d.model_name : '';
+        $('irOutMeta').textContent = d.model_name ? 'Generated by ' + d.model_name : '';
         const box = $('irConfirmBox'), items = d.to_confirm || [];
         box.hidden = !items.length || d.edited;
         box.innerHTML = items.length ? '<div class="confirm-head">To confirm</div><ul class="confirm">' + items.map(i => '<li>' + esc(i) + '</li>').join('') + '</ul>' : '';
@@ -458,7 +596,7 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
     function build(key) {
         const id = IR.sel, ta = $('irOutText');
         ta.value = '';
-        ta.placeholder = 'Building the ' + outName(key).toLowerCase() + '…';
+        ta.placeholder = 'Generating the ' + outName(key).toLowerCase() + '…';
         ta.disabled = true;
         $('irStale').hidden = true; $('irConfirmBox').hidden = true; $('irOutMeta').textContent = '';
         buildControls(P().drafts[key], true);
@@ -474,7 +612,7 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
             })
             .catch(e => {
                 if (ui.building === run) { ui.building = null; ui.buildingFor = null; }
-                if (IR.sel === id && ui.out === key) { renderOutputs(); flash('irFlash', 'Could not build this output: ' + e.message, true); }
+                if (IR.sel === id && ui.out === key) { renderOutputs(); flash('irFlash', 'Could not generate this output: ' + e.message, true); }
                 return null;
             })
             .finally(() => { if (ui.building === run) ui.building = null; });
@@ -517,7 +655,7 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
 
     // ---- After any change to the filed data or the plan ----
     // Nothing here calls a model: the server marks the Overview and the built
-    // outputs stale, and the badges say so until the resident presses Rebuild.
+    // outputs stale, and the badges say so until the resident presses Regenerate.
     async function refreshRows() {
         try { await IR.loadPatients(); renderRail(); } catch (e) { /* the rail keeps what it has */ }
     }
@@ -529,7 +667,7 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
         try {
             const d = await call('/patients/' + id + '/overview', 'POST', { today: today() });
             if (IR.sel === id) { P().overview = d.patient.overview; refreshRows(); }
-        } catch (e) { flash('irFlash0', 'The Overview could not be rebuilt: ' + e.message, true); }
+        } catch (e) { flash('irFlash0', 'The Overview could not be generated: ' + e.message, true); }
         ui.refreshing = false;
         if (IR.sel === id) keepFocus(renderOverview);
     }
@@ -560,23 +698,6 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
             if (IR.sel === id) renderPlan();          // put the control back where the data is
         }
     }
-    async function fileIt() {
-        const ta = $('irPaste'), text = ta.value, btn = $('irFileBtn');
-        if (!text.trim()) return flash('irFlash0', 'Nothing to file', true);
-        btn.disabled = true; btn.textContent = 'Filing…';
-        try {
-            await flushSave();
-            const d = await call('/file', 'POST', { text, patient_id: IR.sel, today: today() });
-            ta.value = '';
-            ui.filed = d.filed; ui.menu = null;
-            IR.boot.procedures = (await call('/procedures')).procedures;
-            renderFiled();
-            applyPatient(d.patient);
-            document.dispatchEvent(new CustomEvent('fd:ir-patient'));
-            flash('irFlash0', d.filed.case_message || 'Filed');
-        } catch (e) { flash('irFlash0', e.message, true); }
-        finally { btn.disabled = false; btn.textContent = 'File it'; }
-    }
     async function feedback(hash, body) {
         const id = IR.sel;
         try {
@@ -589,7 +710,8 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
 
     function renderAll() {
         renderRail(); renderFiled(); renderPlan(); renderOverview(); renderOutputs();
-        if (!P()) $('irPlanCard').innerHTML = IR.patients.length ? '' : '<div class="card"><div class="head">No patient open</div><p class="note-sm">Paste a consult request, an H&amp;P, labs or a list row above and press File it. A paste that carries an MRN starts that patient; everything you file afterwards is sorted to the right patient the same way.</p></div>';
+        // No patients on the list: one line and the button
+        if (!P()) $('irPlanCard').innerHTML = IR.patients.length ? '' : '<div class="empty-line"><span>No patients yet. Add one to start.</span><button class="ghost" data-act="add-patient">+ Add patient</button></div>';
     }
     IR.views['ir-patients'] = async () => {
         skeleton();
@@ -598,21 +720,25 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
         else await IR.ensureOpen();
         renderAll();
     };
-    document.addEventListener('fd:ir-patient', () => { if (currentPage === 'ir-patients' && $('irPaste')) { renderRail(); } });
+    document.addEventListener('fd:ir-patient', () => { if (currentPage === 'ir-patients' && $('irRail')) { renderRail(); } });
 
     // ---- Events ----
+    async function selectCard(id) {
+        if (id === IR.sel) return;
+        await flushSave();
+        ui.filed = null; ui.menu = null; ui.showHid = false;
+        try { await IR.openPatient(id); } catch (err) { return flash('irFlash0', err.message, true); }
+        renderAll();
+    }
     host.addEventListener('click', async e => {
+        // The "…" on a card opens its menu and never selects the card
+        const more = e.target.closest('[data-ptmenu]');
+        if (more) { e.stopPropagation(); return toggleCardMenu(more); }
+        const card = e.target.closest('[data-pt]');
+        if (card) return selectCard(card.dataset.pt);
         const t = e.target.closest('button');
         if (!t || t.disabled) return;
-        if (t.dataset.pt) {
-            if (t.dataset.pt === IR.sel) return;
-            await flushSave();
-            ui.filed = null; ui.menu = null; ui.showHid = false;
-            try { await IR.openPatient(t.dataset.pt); } catch (err) { return flash('irFlash0', err.message, true); }
-            renderAll();
-            return;
-        }
-        if (t.dataset.act === 'shift-new') return;      // handled above
+        if (t.dataset.act === 'shift-new' || t.dataset.act === 'add-patient') return;      // handled above
         if (t.dataset.status) { if (P().status !== t.dataset.status) savePlan({ status: t.dataset.status, via: 'status_button' }); return; }
         if (t.dataset.pick) { ui.adjust = true; closeSug(false); return savePlan({ procedure_key: t.dataset.pick }, 'Procedure set'); }
         if (t.dataset.addproc) { ui.adjust = true; const name = $('irProcQ').value.trim(); closeSug(false); return savePlan({ procedure_name: name }, 'Procedure added to your list'); }
@@ -642,7 +768,7 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
             return renderOverview();
         }
         const a = t.dataset.act;
-        if (a === 'file') return fileIt();
+        if (a === 'dismiss-mrn') return savePlan({ dismiss_mrn_note: true });
         if (a === 'showhid') { ui.showHid = !ui.showHid; return renderOverview(); }
         if (a === 'regen') { clearTimeout(saveTimer); saveFn = null; return build(ui.out); }
         if (a === 'build') { await flushSave(); return build(ui.out); }
@@ -691,7 +817,8 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
             return;
         }
         if (t.dataset && t.dataset.note && e.key === 'Enter') { e.preventDefault(); t.blur(); if ($('irNoteNew')) $('irNoteNew').focus(); return; }
-        if (t.id === 'irPaste' && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); return fileIt(); }
+        // A rail card is a div with role="button": Enter or Space opens it
+        if (t.dataset && t.dataset.pt && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); return selectCard(t.dataset.pt); }
         if (t.id === 'irProcQ') {
             const n = $('irProcSug').querySelectorAll('button').length;
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -835,7 +962,7 @@ ${p.deidentified ? '<div class="banner" style="margin-bottom:12px">This patient 
 <div class="legend"><span><i style="background:var(--ok)"></i>Ready</span><span><i style="background:var(--amber)"></i>Pending</span><span><i style="background:#f2f2f2"></i>Indeterminate</span><span><i style="background:var(--bad)"></i>Deferred</span><span><i style="background:#8a8a8a"></i>Signed off</span></div>
 <div class="card scroll"><table><thead><tr><th></th><th>Patient</th><th>Status</th><th>Brief summary</th><th></th></tr></thead><tbody>${rows.length ? rows.map(p =>
             `<tr><td class="stripe s-${sClass(p.status)}"></td><td class="num"><b>${esc(p.name)}</b><br><span style="color:var(--muted)">${esc(p.mrn || (p.deidentified ? 'de-identified' : '***'))}</span></td><td><span class="pill ${sClass(p.status)}">${STATUS[p.status]}</span>${p.complete ? '<br><span class="pill done" style="display:inline-block;margin-top:5px">✓ Done</span>' : ''}</td><td class="blurb">${esc(p.blurb)}</td><td><button class="ghost" data-open="${esc(p.id)}">Open</button></td></tr>`).join('')
-            : `<tr><td></td><td colspan="4" class="dim">No patients yet. File a paste on the Patients tab to start one.</td></tr>`}</tbody></table></div>`;
+            : `<tr><td></td><td colspan="4" class="dim">No patients yet. Add one on the Patients tab.</td></tr>`}</tbody></table></div>`;
     }
     IR.views['ir-list'] = async () => { await IR.loadPatients(); render(); };
     host.addEventListener('click', async e => {
@@ -1010,7 +1137,7 @@ ${cases.map(c => `<div class="case" data-case="${c.id}">
             '<p class="note-sm">Names, MRNs and phone numbers are not in this sheet. Each patient’s identifiers are kept once, encrypted, and are never sent to a model; this sheet shows the record number instead. Dates are stored encrypted too, with only the month kept in the clear, so a de-identified patient shows a month where a date was.</p>';
         if (sheet === 'plans') return tbl(['When', 'Record', 'Status', 'Procedure', 'Procedure day', 'Changed by'],
             B.plans.map(r => [esc(when(r)), esc(r.record_no), pill(r.status), esc(r.procedure),
-                r.day_offset === null ? '' : 'day ' + (r.day_offset >= 0 ? '+' : '') + r.day_offset, esc({ paste: 'paste', status_button: 'status button', by_hand: 'by hand', carry_over: 'carried over to a new shift' }[r.via] || r.via)]),
+                r.day_offset === null ? '' : 'day ' + (r.day_offset >= 0 ? '+' : '') + r.day_offset, esc({ paste: 'paste', status_button: 'status button', by_hand: 'by hand', carry_over: 'carried over to a new shift', added: 'added by hand', removed: 'removed from the list' }[r.via] || r.via)]),
             'No plan changes yet.') + '<p class="note-sm">The procedure day is counted from the consult date, so no calendar date is kept here.</p>';
         if (sheet === 'notes') return tbl(['When', 'Record', 'Document', 'Version', 'Event', 'Template', 'Lines you changed', 'Stored text (de-identified)'],
             B.notes.map(r => [esc(when(r)), esc(r.record_no), esc(r.doc), r.version, esc(r.event === 'copied' ? 'Copied' : r.event), r.template_version ? 'v' + r.template_version : '',
@@ -1028,7 +1155,7 @@ ${cases.map(c => `<div class="case" data-case="${c.id}">
         if (sheet === 'templates') return tbl(['Template', 'Version', 'Updated', 'Section order', 'Style rules'],
             B.templates.map(t => ['<b>' + esc(t.name) + '</b>', 'v' + t.version + (t.history.length ? '<br><span class="dim">' + t.history.length + ' earlier kept</span>' : ''),
                 esc(t.updated_at ? new Date(t.updated_at).toLocaleDateString() : ''), mono(t.body), mono(t.style_rules || '')]), '') +
-            '<p class="note-sm">Each stored note version records the template version it was built from, so a later template change can be judged against the edits you made before and after it. Templates are edited under Settings › IR.</p>';
+            '<p class="note-sm">Each stored note version records the template version it was generated from, so a later template change can be judged against the edits you made before and after it. Templates are edited under Settings › IR.</p>';
         return IR.referenceHtml(B.reference, B.reference_sources, B.procedures);
     }
     function render() {

@@ -43,3 +43,15 @@ test('four-digit measurements and parts of larger numbers are not years', () => 
 test('destructive scrub is unchanged: bare years are left to its model pass', () => {
   assert.equal(scrub.patternScrub('not on 2018 CT').text, 'not on 2018 CT');
 });
+
+test('known identifiers: tokenized whole and word by word, any letter case, exactly reversible', () => {
+  const state = scrub.newRedaction();
+  const text = "Pt WHITLOCK, MARIAN (whitlock) 48213377, not 148213377. Karen Whitlock called; the Whitlocks agree. [NAME_9] stays. O'Brien-Smith too.";
+  const out = scrub.knownRedact(text, state, [{ type: 'NAME', value: 'Whitlock, Marian' }, { type: 'MRN', value: '48213377' }, { type: 'NAME', value: "O'Brien-Smith" }, { type: 'NAME', value: 'X' }, { type: 'MRN', value: '12' }]);
+  assert.ok(!/whitlock,|marian|48213377,|O'Brien/i.test(out.replace(/Whitlocks|148213377/g, '')));
+  assert.match(out, /^Pt \[NAME_1\] \(\[NAME_2\]\) \[MRN_1\], not 148213377\. Karen \[NAME_3\] called; the Whitlocks agree\. \[NAME_9\] stays\. \[NAME_4\] too\.$/);
+  assert.equal(scrub.restoreRedaction(out, state.map), text);
+  // Nothing known, nothing changed; too-short values are ignored
+  assert.equal(scrub.knownRedact(text, scrub.newRedaction(), []), text);
+  assert.equal(scrub.knownRedact('X is 12', scrub.newRedaction(), [{ type: 'NAME', value: 'X' }, { type: 'MRN', value: '12' }]), 'X is 12');
+});

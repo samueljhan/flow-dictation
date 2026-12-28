@@ -1152,11 +1152,16 @@ async function scrubTexts(texts, reportId) {
 // opts.state: a redaction state to continue (scrub.newRedaction(seedMap)) —
 // the IR workspace threads one state through stored token-form text and the
 // new text of a request, so both share tokens. Default: a fresh one.
+// opts.known: identifiers the caller already holds ([{ type, value }], IR:
+// the patient's typed or filed name and MRN). They are tokenized first, so
+// neither the pattern pass nor the model pass has to find them, and the
+// model pass never sees them.
 async function redactReversible(texts, reportId, opts = {}) {
   const state = opts.state || scrub.newRedaction();
+  const known = opts.known && opts.known.length ? opts.known : null;
   const out = {};
   for (const [k, v] of Object.entries(texts)) {
-    out[k] = (typeof v === 'string' && v) ? scrub.patternRedact(v, state, opts.extraPatterns) : v;
+    out[k] = (typeof v === 'string' && v) ? scrub.patternRedact(known ? scrub.knownRedact(v, state, known) : v, state, opts.extraPatterns) : v;
   }
   const joined = Object.values(out).filter(t => typeof t === 'string' && t.trim()).join('\n\n----- NEXT DOCUMENT -----\n\n');
   let ok = true;
@@ -2737,8 +2742,8 @@ async function irModelCall({ system, message, redactionOk, label, maxTokens = 80
   return { text, model: timing.model || model, fallback: wantsClaude };
 }
 // The one redaction every IR model call goes through (never a second scrubber)
-const irRedact = (texts, state) =>
-  redactReversible(texts, null, { extraPatterns: [scrub.YEARLESS_DATE], ...(state ? { state } : {}) });
+const irRedact = (texts, state, known) =>
+  redactReversible(texts, null, { extraPatterns: [scrub.YEARLESS_DATE], ...(state ? { state } : {}), ...(known ? { known } : {}) });
 
 async function handleIr(req, res, revise) {
   const t0 = Date.now();

@@ -219,6 +219,41 @@ function patternRedact(text, state, extra = []) {
   return out;
 }
 
+// Known identifiers, reversible flavor: values the caller already holds for
+// this patient (a name or MRN the resident typed, or the ones on file). Runs
+// BEFORE the pattern and model passes, so these never depend on either pass
+// noticing them and never reach the redaction model in the clear.
+//   known: [{ type: 'NAME' | 'MRN', value }]
+// A name is matched whole and word by word (2+ letters), in any letter case,
+// never inside a longer word; an MRN as a standalone digit run. Existing
+// tokens are left alone. Each match is tokenized exactly as written, so the
+// restoration stays exact.
+function knownRedact(text, state, known = []) {
+  const names = new Set(), mrns = new Set();
+  for (const k of known || []) {
+    const value = String((k && k.value) || '').replace(/\s+/g, ' ').trim();
+    if (!value) continue;
+    if (String(k.type).toUpperCase() === 'MRN') {
+      const digits = value.replace(/\D/g, '');
+      if (digits.length >= 4) mrns.add(digits);
+      continue;
+    }
+    if (value.replace(/[^A-Za-z]/g, '').length >= 2) names.add(value);
+    for (const word of value.split(/[^A-Za-z'’-]+/)) if (word.replace(/[^A-Za-z]/g, '').length >= 2) names.add(word);
+  }
+  if (!names.size && !mrns.size) return String(text);
+  const esc = v => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+');
+  const longest = set => [...set].sort((a, b) => b.length - a.length).map(esc).join('|');
+  const rules = [];
+  if (names.size) rules.push({ type: 'NAME', re: new RegExp(`(?<![A-Za-z])(?:${longest(names)})(?![A-Za-z])`, 'gi') });
+  if (mrns.size) rules.push({ type: 'MRN', re: new RegExp(`(?<!\\d)(?:${longest(mrns)})(?!\\d)`, 'g') });
+  return String(text).split(new RegExp(`(${TOKEN_RE.source})`)).map((part, i) => {
+    if (i % 2) return part;
+    for (const { type, re } of rules) part = part.split(new RegExp(`(${TOKEN_RE.source})`)).map((p, j) => (j % 2 ? p : p.replace(re, m => tokenFor(state, type, m)))).join('');
+    return part;
+  }).join('');
+}
+
 // Apply model-pass replacements reversibly. The model returns {original,
 // replacement} where replacement is a placeholder alone or the original with
 // just the identifier swapped for a placeholder; recover the identifier by
@@ -276,6 +311,6 @@ function restoreRedaction(text, map) {
 
 module.exports = {
   patternScrub, applyReplacements, SCRUB_SCHEMA, SCRUB_SYSTEM, REDACT_TOKENS_NOTE,
-  newRedaction, tokenFor, patternRedact, applyReplacementsReversible, restoreRedaction,
+  newRedaction, tokenFor, patternRedact, knownRedact, applyReplacementsReversible, restoreRedaction,
   YEARLESS_DATE, TOKEN_RE
 };

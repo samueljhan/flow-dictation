@@ -203,6 +203,8 @@ module.exports = function mountIrWorkspace(app, deps) {
     return {
       id: o.row.id, record_no: o.row.record_no, deidentified: o.row.scrubbed,
       name: { last, first, display: displayName(o) }, mrn: (o.ident && o.ident.mrn) || '',
+      // MRNs seen in this patient's pastes that are not theirs (kept in the encrypted identifier blob)
+      mrn_discrepancy: (o.ident && Array.isArray(o.ident.mrn_notes) ? o.ident.mrn_notes : []),
       status: o.row.status, outpatient: o.row.outpatient, sedation: o.row.sedation, attending: o.row.attending,
       consented: o.row.consented, complete: o.row.complete, scrubbed_in: o.row.scrubbed_in,
       procedure: { key: proc.key, name: proc.name, short_name: proc.short_name, bleeding_risk: proc.bleeding_risk, custom: !!proc.custom,
@@ -415,7 +417,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     res.json({ procedure: saved });
   }));
 
-  // ============ File it ============
+  // ============ Add patient and File ============
 
   // "Whitlock, Marian" / "Marian Whitlock" / "Dr. …" → { last, first }
   function parseName(text) {
@@ -447,60 +449,118 @@ module.exports = function mountIrWorkspace(app, deps) {
     return ex;
   }
 
-  router.post('/file', route('file', async (req, res) => {
-    const t0 = Date.now();
-    const text = clean(req.body && req.body.text, MAX_PASTE_CHARS + 1);
-    if (!text) throw bad('Nothing to file.');
-    if (text.length > MAX_PASTE_CHARS) throw bad('That paste is too long — file it in parts.');
-    const today = S.todayKey(req.body.today);
+  // What the resident typed in the Add patient dialog. Both optional.
+  function typedIdent(b) {
+    const nameText = clean(b && b.name, 120).replace(/\s+/g, ' '), mrnText = clean(b && b.mrn, 40);
+    const mrn = S.normMrn(mrnText);
+    if (mrnText && (mrn.length < 4 || mrn.length > 12)) throw bad('Enter the MRN as digits.');
+    if (/[\[\]]/.test(nameText)) throw bad('A name cannot contain brackets.');
+    return { nameText, name: parseName(nameText), mrn };
+  }
+  // The identifiers already held for a patient, for the redaction step: they
+  // are tokenized in the paste whether or not the pattern and model passes
+  // would have found them.
+  function knownOf(ident, typed) {
+    const out = [];
+    const add = (type, value) => { if (value) out.push({ type, value }); };
+    for (const n of [ident ? nameParts(ident) : null, typed ? typed.name : null]) {
+      if (!n) continue;
+      if (n.last && n.first) { add('NAME', `${n.last}, ${n.first}`); add('NAME', `${n.first} ${n.last}`); }
+      add('NAME', n.last); add('NAME', n.first);
+    }
+    if (typed) add('NAME', typed.nameText);
+    add('MRN', ident && ident.mrn); add('MRN', typed && typed.mrn);
+    return out;
+  }
+  // MRNs a paste carries, read without a model: the one written after "MRN",
+  // and the patients on file whose MRN appears anywhere in it.
+  const labelledMrn = text => {
+    const m = S.normMrn((/\bMRN\s*[:#]?\s*(\d[\d -]{4,14}\d)/i.exec(text) || [])[1]);
+    return m.length >= 6 && m.length <= 10 ? m : '';
+  };
+  async function patientsByMrnIn(text) {
+    const runs = new Set(text.match(/(?<!\d)\d{6,10}(?!\d)/g) || []);
+    const labelled = labelledMrn(text);
+    if (labelled) runs.add(labelled);
+    if (!runs.size) return [];
+    const hashes = [...runs].slice(0, 400).map(S.mrnHash).filter(Boolean);
+    return (await db.many(`select * from ir_patients where mrn_hash = any($1::text[]) and not scrubbed`, [hashes])).map(opened);
+  }
+  const byMrn = async mrn => {
+    const row = mrn ? await db.one(`select * from ir_patients where mrn_hash = $1 and not scrubbed`, [S.mrnHash(mrn)]) : null;
+    return row ? opened(row) : null;
+  };
 
-    // 1. Redact, then sort + extract + read the plan in one model call
-    const red = await irRedact({ paste: text });
+  // Add patient and File, one path.
+  //   targetId — File from a rail card: the paste goes to THAT patient. If it
+  //              carries the MRN of a different patient on file (and not this
+  //              one's), nothing is filed and the caller is asked; `force`
+  //              files it here anyway.
+  //   otherwise — Add patient: a typed MRN, or failing that an MRN in the
+  //              paste, that is already on file opens that patient; anything
+  //              else starts a new one. `text` may be empty (no model call).
+  // What was typed wins over what the model reads from the paste.
+  async function fileText({ text, today, typed, targetId, force }) {
+    const t0 = Date.now();
+    const explicit = !!targetId;
+
+    // 1. Who is it? Resolved here, before anything leaves — never by a model
+    const inPaste = text ? await patientsByMrnIn(text) : [];
+    const pasteMrn = text ? labelledMrn(text) : '';
+    let target = null;
+    if (explicit) {
+      target = await openPatient(targetId);
+      if (target.row.scrubbed) throw bad('This patient has been de-identified and takes no new data.');
+      const other = inPaste.find(o => o.row.id !== target.row.id);
+      if (other && !force && !inPaste.some(o => o.row.id === target.row.id)) {
+        return { conflict: { other: { id: other.row.id, name: displayName(other) }, target: { id: target.row.id, name: displayName(target) } } };
+      }
+    } else if (typed.mrn) {
+      target = await byMrn(typed.mrn);
+    } else {
+      target = inPaste.find(o => pasteMrn && S.normMrn(o.ident && o.ident.mrn) === pasteMrn) || (inPaste.length === 1 ? inPaste[0] : null);
+    }
+
+    // 2. Redact — the typed identifiers and those on file go in as known —
+    //    then sort + extract + read the plan in one model call
+    const known = [...knownOf(target && target.ident, typed), ...inPaste.flatMap(o => knownOf(o.ident))];
+    const red = text ? await irRedact({ paste: text }, undefined, known) : { texts: { paste: '' }, map: {}, ok: true };
     const procedures = await loadProcedures();
     let ex = S.parseFile({});
     let model = null, unparsed = false;
-    try {
-      const out = await irModelCall({
-        system: S.FILE_SYSTEM, message: S.buildFilePayload({ paste: red.texts.paste, procedures }),
-        redactionOk: red.ok, label: 'ir_file', maxTokens: 6000, schema: S.FILE_SCHEMA, effort: 'low'
-      });
-      model = out.model;
-      ex = S.parseFile(parseModelJson(out.text));
-    } catch (e) {
-      if (e.isRefusal) throw e;
-      // The paste is still stored; only the structured read is missing
-      unparsed = true;
-      console.warn(`[ir] file: extraction unavailable, storing the source only: ${e.code || e.status || e.name}`);
+    if (text) {
+      try {
+        const out = await irModelCall({
+          system: S.FILE_SYSTEM, message: S.buildFilePayload({ paste: red.texts.paste, procedures }),
+          redactionOk: red.ok, label: 'ir_file', maxTokens: 6000, schema: S.FILE_SCHEMA, effort: 'low'
+        });
+        model = out.model;
+        ex = S.parseFile(parseModelJson(out.text));
+      } catch (e) {
+        if (e.isRefusal) throw e;
+        // The paste is still stored; only the structured read is missing
+        unparsed = true;
+        console.warn(`[ir] file: extraction unavailable, storing the source only: ${e.code || e.status || e.name}`);
+      }
     }
 
-    // 2. Who is it? Identity is resolved here, from the map — never by a model
+    // 3. What the paste says about identity (restored from the map, server-side)
     const rawOf = t => S.restore(t, red.map);
-    let mrn = S.normMrn(rawOf(ex.patient.mrn));
-    if (mrn.length < 6 || mrn.length > 10) mrn = S.normMrn((/\bMRN\s*[:#]?\s*(\d{6,10})\b/i.exec(text) || [])[1]);
-    const name = parseName(rawOf(ex.patient.name));
-    const openId = UUID_RE.test(String(req.body.patient_id || '')) ? req.body.patient_id : null;
-    let target = null;
-    if (mrn) {
-      const row = await db.one(`select * from ir_patients where mrn_hash = $1 and not scrubbed`, [S.mrnHash(mrn)]);
-      if (row) target = opened(row);
-    } else if (name.last) {
-      const rows = (await db.many(`select * from ir_patients where name_hash = $1 and not scrubbed`, [S.nameHash(name.last)])).map(opened)
-        .filter(o => !name.first || !nameParts(o.ident).first || S.normName(nameParts(o.ident).first) === S.normName(name.first));
-      if (rows.length === 1) target = rows[0];
-    } else if (openId) {
-      target = await openPatient(openId).catch(() => null);
-      if (target && target.row.scrubbed) target = null;       // a de-identified patient takes no new data
-    }
+    let exMrn = S.normMrn(rawOf(ex.patient.mrn));
+    if (exMrn.length < 6 || exMrn.length > 10) exMrn = pasteMrn;
+    const exName = parseName(rawOf(ex.patient.name));
+    // An MRN only the model could read (several on file in one paste, or an odd format)
+    if (!target && !explicit && !typed.mrn && exMrn) target = await byMrn(exMrn);
     const isNew = !target;
 
-    // 3. Everything from this request moves into the patient's token space
+    // 4. Everything from this request moves into the patient's token space
     const state = scrub.newRedaction(target ? target.map || {} : {});
     const into = t => S.rebase(t, red.map, state);
     ex = S.mapStrings(ex, into);
     if (!red.ok) ex = failClosed(ex, state);
     const stored = red.ok ? into(red.texts.paste) : S.wholeToken(text, state);
 
-    // 4. Plan
+    // 5. Plan
     const row = target ? target.row : null;
     const shift = await currentShift();
     const plan = {
@@ -513,7 +573,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     const changes = [];
     const say = (label, value) => changes.push(value ? `${label}: ${value}` : label);
     if (isNew) say('New patient started');
-    // Filing puts the patient on the shift that is running
+    // Adding or filing puts the patient on the list that is running
     const joinShift = shift && (!row || !sameShift(row.shift_id, shift.id));
     if (joinShift && row) say('Added to the current shift');
     let procChanged = false;
@@ -555,22 +615,36 @@ module.exports = function mountIrWorkspace(app, deps) {
       'Consent contact': () => R([facts.contact.rel, facts.contact.name, facts.contact.phone].filter(Boolean).join(' '))
     };
     for (const label of merged.changed) say(label, shown[label] ? shown[label]() : '');
-    if (!changes.length) say(unparsed ? 'Stored as source text. The structured read was unavailable — file it again to retry.' : 'Stored as source text. No structured fields found.');
 
-    // 5. Identifiers: one encrypted copy
+    // 6. Identifiers: one encrypted copy. On file first, then typed, then read
+    //    from the paste — so a typed name or MRN always beats the model's.
     const identBefore = target ? target.ident || {} : {};
+    const sources = [nameParts(identBefore), typed.name, exName];
+    const last = (sources.find(n => n.last) || {}).last || '';
+    const firstOf = sources.find(n => n.first && (!n.last || !last || S.normName(n.last) === S.normName(last)));
+    let mrn = identBefore.mrn || typed.mrn || '';
+    // An MRN read from the paste is adopted only if nobody else on file has it
+    if (!mrn && exMrn && !inPaste.some(o => S.normMrn(o.ident && o.ident.mrn) === exMrn) && !(await byMrn(exMrn))) mrn = exMrn;
+    // A paste that names a different MRN is filed anyway, and says so on the status card
+    const digits = text.replace(/\D+/g, ' ');
+    const others = mrn && !(' ' + digits + ' ').includes(' ' + mrn + ' ')
+      ? [...new Set([exMrn, pasteMrn, ...inPaste.map(o => S.normMrn(o.ident && o.ident.mrn))])].filter(m => m && m !== mrn) : [];
+    const mrnNotes = [...new Set([...(Array.isArray(identBefore.mrn_notes) ? identBefore.mrn_notes : []), ...others])].slice(-5);
+    if (others.length) say('The paste carries a different MRN', others.join(', '));
+    if (text && !changes.length) say(unparsed ? 'Stored as source text. The structured read was unavailable — file it again to retry.' : 'Stored as source text. No structured fields found.');
     const ident = {
-      name: { last: nameParts(identBefore).last || name.last, first: nameParts(identBefore).first || name.first },
-      mrn: identBefore.mrn || mrn || '',
+      name: { last, first: firstOf ? firstOf.first : '' },
+      mrn,
       dob: identBefore.dob || rawOf(ex.patient.dob) || '',
       sex: identBefore.sex || ex.patient.sex || facts.sex || '',
       accession: identBefore.accession || rawOf(ex.patient.accession) || '',
-      consulted: identBefore.consulted || today          // the consult date; only its month is stored in the clear
+      consulted: identBefore.consulted || today,          // the consult date; only its month is stored in the clear
+      ...(mrnNotes.length ? { mrn_notes: mrnNotes } : {})
     };
     for (const k of ['dob', 'accession']) if (/[\[\]]/.test(ident[k])) ident[k] = identBefore[k] || '';
     const sealedIdent = S.encryptJson(ident);
 
-    // 6. Store
+    // 7. Store
     const id = await db.tx(async client => {
       let pid = target ? target.row.id : null;
       const cols = [plan.status, plan.outpatient, plan.procedure_key, plan.sedation, plan.attending, plan.consented,
@@ -580,8 +654,8 @@ module.exports = function mountIrWorkspace(app, deps) {
         await client.query(
           `update ir_patients set status = $2, outpatient = $3, procedure_key = $4, sedation = $5, attending = $6, consented = $7,
                   facts = $8::jsonb, ident_ct = $9, ident_iv = $10, ident_tag = $11, map_ct = $12, map_iv = $13, map_tag = $14,
-                  mrn_hash = $15, name_hash = $16, overview_stale = true, opened_seq = nextval('ir_touch_seq')
-            where id = $1`, [pid, ...cols]);
+                  mrn_hash = $15, name_hash = $16, overview_stale = overview_stale or $17, opened_seq = nextval('ir_touch_seq')
+            where id = $1`, [pid, ...cols, !!text]);
       } else {
         pid = (await client.query(
           `insert into ir_patients (record_no, status, outpatient, procedure_key, sedation, attending, consented, facts,
@@ -590,31 +664,87 @@ module.exports = function mountIrWorkspace(app, deps) {
            returning id`, [...cols, S.KEY_VERSION, S.monthOf(ident.consulted)])).rows[0].id;
       }
       if (joinShift) await client.query(`update ir_patients set shift_id = $2 where id = $1`, [pid, shift.id]);
-      // Filing counts as opening: the time is kept encrypted, like every other time on a patient row
+      // Adding or filing counts as opening: the time is kept encrypted, like every other time on a patient row
       await client.query(`update ir_patients set opened_ct = $2, opened_iv = $3, opened_tag = $4 where id = $1`, [pid, ...S.sealAt(S.nowIso())]);
-      await client.query(
-        `insert into ir_inputs (patient_id, slot, text_redacted, map_ct, map_iv, map_tag, id_counts, chars, month)
-         values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
-        [pid, ex.slot, stored, ...S.sealMap(S.pruneMap(stored, state.map), { at: S.nowIso() }), JSON.stringify(S.tokenCounts(red.texts.paste)), text.length, S.monthOf(today)]);
-      if (planMoved || isNew) await planEvent(client, pid, plan.status, plan.procedure_key, facts.plan.date, state.map, ident.consulted, 'paste', today);
-      await client.query(`update ir_note_drafts set stale = true where patient_id = $1`, [pid]);
+      if (text) {
+        await client.query(
+          `insert into ir_inputs (patient_id, slot, text_redacted, map_ct, map_iv, map_tag, id_counts, chars, month)
+           values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
+          [pid, ex.slot, stored, ...S.sealMap(S.pruneMap(stored, state.map), { at: S.nowIso() }), JSON.stringify(S.tokenCounts(red.texts.paste)), text.length, S.monthOf(today)]);
+        await client.query(`update ir_note_drafts set stale = true where patient_id = $1`, [pid]);
+      }
+      if (planMoved || isNew) await planEvent(client, pid, plan.status, plan.procedure_key, facts.plan.date, state.map, ident.consulted, text ? 'paste' : 'added', today);
       return pid;
     });
     if (procChanged) await bumpProcedure(plan.procedure_key);
-    const caseMessage = await syncCase(id, today);
+    const caseMessage = text ? await syncCase(id, today) : '';
 
     const counts = S.tokenCounts(red.texts.paste);
     // Counts and ids only
-    console.log(`[ir] filed: record=${isNew ? 'new' : 'existing'} slot=${ex.slot} chars=${text.length} tokens=${JSON.stringify(counts)} redaction_ok=${red.ok} model=${model || 'none'} ms=${Date.now() - t0}`);
+    console.log(`[ir] ${text ? 'filed' : 'added'}: record=${isNew ? 'new' : 'existing'} via=${explicit ? 'card' : 'add'} typed=${(typed.nameText ? 1 : 0) + (typed.mrn ? 1 : 0)} slot=${text ? ex.slot : 'none'} chars=${text.length} tokens=${JSON.stringify(counts)} redaction_ok=${red.ok} model=${model || 'none'} ms=${Date.now() - t0}`);
     const patient = await patientDetail(id);
-    res.json({
+    return {
       patient_id: id, is_new: isNew, patient,
-      filed: {
+      // An Add that landed on a patient already on file: said instead of making a second record
+      ...(!isNew && !explicit ? { added_to: patient.name.display } : {}),
+      ...(text ? { filed: {
         who: patient.name.display, record_no: patient.record_no, slot: ex.slot, slot_label: S.SLOT_LABEL[ex.slot] || ex.slot,
         identifiers: Object.values(counts).reduce((a, b) => a + b, 0), changes,
         received: red.texts.paste, model_name: modelDisplayName(model), ...(caseMessage ? { case_message: caseMessage } : {})
+      } } : {})
+    };
+  }
+  const pasteOf = (b, required) => {
+    const text = clean(b && b.text, MAX_PASTE_CHARS + 1);
+    if (!text && required) throw bad('Nothing to file.');
+    if (text.length > MAX_PASTE_CHARS) throw bad('That paste is too long — file it in parts.');
+    return text;
+  };
+
+  // "+ Add patient": Name, MRN and a paste, each optional. All three blank
+  // starts an empty patient, shown by record number.
+  router.post('/patients', route('patient add', async (req, res) => {
+    const b = req.body || {};
+    res.json(await fileText({ text: pasteOf(b, false), today: S.todayKey(b.today), typed: typedIdent(b) }));
+  }));
+  // File a paste. With patient_id (the card's "File") it goes to that patient;
+  // without one it is an Add with only a paste.
+  router.post('/file', route('file', async (req, res) => {
+    const b = req.body || {};
+    if (b.patient_id !== undefined && b.patient_id !== null && !UUID_RE.test(String(b.patient_id))) throw notFound('Patient not found');
+    res.json(await fileText({ text: pasteOf(b, true), today: S.todayKey(b.today), typed: typedIdent(b), targetId: b.patient_id || null, force: b.force === true }));
+  }));
+
+  // "Remove patient" on a rail card: off the current list, and nothing else.
+  // Every row stays — Workbook, Case log, pastes, notes — and the patient is
+  // offered under "Earlier patients" by Start New Shift, and comes back when
+  // a paste or an Add matches their MRN. Before the first shift the list is
+  // "everyone", so the first removal starts that list: the others move onto
+  // it and this patient does not.
+  router.post('/patients/:id/remove', route('patient remove', async (req, res) => {
+    const o = await openPatient(req.params.id);
+    const today = S.todayKey(req.body && req.body.today);
+    const previous = await currentShift();
+    if (previous && !sameShift(o.row.shift_id, previous.id)) throw bad('This patient is not on the current list.');
+    await db.tx(async client => {
+      if (!previous) {
+        const shift = (await client.query(
+          `insert into ir_shifts (shift_date, shift_type, carried_from_shift_id, note, started_at)
+           select (t.at at time zone '${SHIFT_TZ}')::date,
+                  case when extract(hour from t.at at time zone '${SHIFT_TZ}') between 6 and 17 then 'Day' else 'Night' end,
+                  null, '', t.at
+             from (select clock_timestamp() as at) t
+           returning id`)).rows[0];
+        await client.query(`update ir_patients set shift_id = $1 where id <> $2 and not scrubbed`, [shift.id, o.row.id]);
       }
+      await client.query(`update ir_patients set shift_id = null where id = $1`, [o.row.id]);
+      await client.query(
+        `insert into ir_plan_events (patient_id, status, procedure_key, day_offset, via, from_shift_id, month, at_ct, at_iv, at_tag)
+         values ($1, $2, $3, null, 'removed', $4, $5, $6, $7, $8)`,
+        [o.row.id, o.row.status, o.row.procedure_key, o.row.scrubbed || !previous ? null : previous.id, S.monthOf(today), ...S.sealAt(S.nowIso())]);
     });
+    console.log(`[ir] removed from the list: ${o.row.record_no} first_list=${previous ? 'no' : 'yes'}`);
+    res.json({ removed: true, record_no: o.row.record_no, patients: await patientRows(), shift: shiftOut(await currentShift()) });
   }));
 
   // ============ Plan by hand: status buttons, check marks, the adjust form ============
@@ -689,6 +819,13 @@ module.exports = function mountIrWorkspace(app, deps) {
     for (const k of ['consented', 'complete', 'scrubbed_in']) if (typeof b[k] === 'boolean') next[k] = b[k];
 
     const planMoved = before !== JSON.stringify([next.status, next.procedure_key, facts.plan.date]);
+    // "Dismiss" on the different-MRN note: only the identifier blob changes
+    if (b.dismiss_mrn_note === true && o.ident) {
+      const { mrn_notes: dropped, ...ident } = o.ident;
+      const sealed = S.encryptJson(ident);
+      await db.query(`update ir_patients set ident_ct = $2, ident_iv = $3, ident_tag = $4 where id = $1`, [o.row.id, sealed.ct, sealed.iv, sealed.tag]);
+      return res.json({ patient: await patientDetail(o.row.id) });
+    }
     await db.tx(async client => {
       await client.query(
         `update ir_patients set status = $2, outpatient = $3, procedure_key = $4, sedation = $5, attending = $6, consented = $7,
@@ -823,7 +960,7 @@ module.exports = function mountIrWorkspace(app, deps) {
   // Build one output from the filed data and the plan, through the template
   // engine. A draft that exists is returned as it stands — stale or edited —
   // unless the caller asks to rebuild: nothing is rewritten on its own.
-  router.post('/patients/:id/outputs/:key', route('note build', async (req, res) => {
+  router.post('/patients/:id/outputs/:key', route('note generation', async (req, res) => {
     const key = req.params.key;
     if (!S.OUTPUT_KEYS.includes(key)) throw notFound('Unknown output');
     const o = await openPatient(req.params.id);
@@ -886,7 +1023,7 @@ module.exports = function mountIrWorkspace(app, deps) {
     const o = await openPatient(req.params.id);
     if (o.row.scrubbed) throw bad('This patient has been de-identified.');
     const draft = await loadDraft(o.row.id, key);
-    if (!draft) throw notFound('Build this output first.');
+    if (!draft) throw notFound('Generate this output first.');
     const text = clean(req.body && req.body.text, MAX_NOTE_CHARS);
     const generated = S.restore(draft.generated_redacted, S.openMap(draft));
     if (text === S.restore(draft.text_redacted, S.openMap(draft))) return res.json({ edited: draft.edited });

@@ -576,7 +576,7 @@ create table if not exists ir_plan_events (
   status text not null,
   procedure_key text,
   day_offset int,                                -- procedure day relative to the day the patient was started, not a calendar date
-  via text not null,                             -- paste | status_button | by_hand | carry_over
+  via text not null,                             -- paste | status_button | by_hand | carry_over | added | removed
   from_shift_id bigint references ir_shifts(id) on delete set null,   -- carry_over: the shift the patient came from
   month text not null,                           -- 'YYYY-MM'
   at_ct bytea, at_iv bytea, at_tag bytea         -- when it changed, encrypted

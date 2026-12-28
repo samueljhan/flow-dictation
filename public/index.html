@@ -1529,6 +1529,27 @@
         </div>
     </div>
 
+    <!-- IR: Add patient, File and Remove patient. The same dialog component;
+         ir-app.js shows the fields each one needs. -->
+    <div class="modal-overlay" id="irPtModal">
+        <div class="modal irw ptm" role="dialog" aria-modal="true" aria-labelledby="irPtTitle">
+            <h3 id="irPtTitle">Add patient</h3>
+            <p id="irPtLead" hidden></p>
+            <label class="modal-label" id="irPtNameLabel" for="irPtName">Name <span class="opt">(optional)</span></label>
+            <input type="text" id="irPtName" autocomplete="off" spellcheck="false">
+            <label class="modal-label" id="irPtMrnLabel" for="irPtMrn">MRN <span class="opt">(optional)</span></label>
+            <input type="text" id="irPtMrn" autocomplete="off" inputmode="numeric">
+            <label class="modal-label" id="irPtTextLabel" for="irPtText">Paste <span class="opt">(optional)</span></label>
+            <textarea id="irPtText" spellcheck="false" autocomplete="off" aria-label="Paste" placeholder="notes, labs, imaging, list rows, or your plan in a sentence"></textarea>
+            <p class="err" id="irPtError" role="alert" hidden></p>
+            <div class="modal-buttons">
+                <button class="ghost" id="irPtCancel">Cancel</button>
+                <button class="ghost" id="irPtAlt" hidden></button>
+                <button class="primary" id="irPtGo">Add patient</button>
+            </div>
+        </div>
+    </div>
+
     <!-- New shift name confirmation -->
     <div class="modal-overlay" id="shiftNameModal">
         <div class="modal">
